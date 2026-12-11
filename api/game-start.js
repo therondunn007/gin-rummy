@@ -53,7 +53,7 @@ module.exports = async (req, res) => {
     if (host !== hostUid) return res.status(403).json({ error: 'caller is not the host of this table' });
 
     const code = (roomData.meta && roomData.meta.code) || room;
-    const url = '__GIN_RUMMY_LIVE_URL__?room=' + code;
+    const url = 'https://gin-rummy-nu.vercel.app?room=' + code;
     const name = String(hostName || 'The host').slice(0, 40);
 
     const tokens = [];
