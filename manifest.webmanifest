@@ -1,0 +1,32 @@
+{
+  "background_color": "#07231f",
+  "description": "Gin Rummy card game. Build melds, knock with 10 or less deadwood, or go gin.",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "icon-512.png",
+      "type": "image/png"
+    }
+  ],
+  "id": "./index.html",
+  "name": "Gin Rummy",
+  "orientation": "portrait",
+  "scope": "./",
+  "short_name": "Gin Rummy",
+  "start_url": "__GIN_RUMMY_LIVE_URL__",
+  "theme_color": "#0d3833"
+}

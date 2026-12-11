@@ -1,0 +1,1 @@
+{"crons":[{"path":"/api/cleanup","schedule":"0 9 * * *"},{"path":"/api/cleanup","schedule":"0 21 * * *"}],"headers":[{"headers":[{"key":"Cache-Control","value":"no-cache, no-store, must-revalidate"}],"source":"/(index.html|sw.js|manifest.webmanifest)"},{"headers":[{"key":"Cache-Control","value":"no-cache, no-store, must-revalidate"}],"source":"/"}]}

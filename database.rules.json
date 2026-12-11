@@ -1,0 +1,119 @@
+{
+  "rules": {
+    "ginRummyRooms": {
+      "$code": {
+        "meta": {
+          ".read": "auth != null",
+          ".write": "auth != null && (!data.exists() || data.child('hostUid').val() == auth.uid)"
+        },
+        "players": {
+          ".read": "auth != null",
+          "$seat": {
+            ".write": "auth != null && (newData.child('uid').val() == auth.uid || data.child('uid').val() == auth.uid || root.child('ginRummyRooms').child($code).child('meta').child('hostUid').val() == auth.uid)"
+          }
+        },
+        "public": {
+          ".read": "auth != null",
+          ".write": "auth != null && root.child('ginRummyRooms').child($code).child('meta').child('hostUid').val() == auth.uid"
+        },
+        "hostBackup": {
+          ".read": "auth != null && root.child('ginRummyRooms').child($code).child('meta').child('hostUid').val() == auth.uid",
+          ".write": "auth != null && root.child('ginRummyRooms').child($code).child('meta').child('hostUid').val() == auth.uid"
+        },
+        "hands": {
+          "$uid": {
+            ".read": "auth != null && auth.uid == $uid",
+            ".write": "auth != null && root.child('ginRummyRooms').child($code).child('meta').child('hostUid').val() == auth.uid"
+          }
+        },
+        "intents": {
+          "$seat": {
+            ".read": "auth != null && root.child('ginRummyRooms').child($code).child('meta').child('hostUid').val() == auth.uid",
+            ".write": "auth != null && root.child('ginRummyRooms').child($code).child('players').child($seat).child('uid').val() == auth.uid && ((!newData.hasChild('type') || newData.child('type').val() == 'nudge') || (newData.child('type').val() == 'offer' && root.child('ginRummyRooms').child($code).child('public').child('phase').val() == 'playing' && ('' + root.child('ginRummyRooms').child($code).child('public').child('current').val()) == $seat) || (newData.child('type').val() == 'draw' && root.child('ginRummyRooms').child($code).child('public').child('phase').val() == 'playing' && ('' + root.child('ginRummyRooms').child($code).child('public').child('current').val()) == $seat) || (newData.child('type').val() == 'discard' && root.child('ginRummyRooms').child($code).child('public').child('phase').val() == 'playing' && ('' + root.child('ginRummyRooms').child($code).child('public').child('current').val()) == $seat))"
+          }
+        },
+        "ready": {
+          "$seat": {
+            ".read": "auth != null",
+            ".write": "auth != null && (root.child('ginRummyRooms').child($code).child('players').child($seat).child('uid').val() == auth.uid || root.child('ginRummyRooms').child($code).child('meta').child('hostUid').val() == auth.uid)"
+          }
+        },
+        "presence": {
+          "$seat": {
+            ".read": "auth != null",
+            ".write": "auth != null && (root.child('ginRummyRooms').child($code).child('players').child($seat).child('uid').val() == auth.uid || root.child('ginRummyRooms').child($code).child('meta').child('hostUid').val() == auth.uid)"
+          }
+        },
+        "replaced": {
+          "$seat": {
+            ".read": "auth != null",
+            ".write": "auth != null && root.child('ginRummyRooms').child($code).child('meta').child('hostUid').val() == auth.uid"
+          }
+        },
+        "queue": {
+          ".read": "auth != null",
+          "$uid": {
+            ".write": "auth != null && auth.uid == $uid"
+          }
+        },
+        "queueHold": {
+          ".read": "auth != null",
+          ".write": "auth != null && root.child('ginRummyRooms').child($code).child('meta').child('hostUid').val() == auth.uid"
+        },
+        "pendingInvites": {
+          ".read": "auth != null",
+          "$inviteId": {
+            ".write": "auth != null"
+          }
+        },
+        "chat": {
+          ".read": "auth != null",
+          "$msgId": {
+            ".write": "auth != null"
+          }
+        },
+        "voice": {
+          ".read": "auth != null",
+          "$uid": {
+            ".read": "auth != null",
+            ".write": "auth != null && auth.uid == $uid"
+          }
+        },
+        "voiceSig": {
+          "$toUid": {
+            "$fromUid": {
+              ".read": "auth != null && auth.uid == $toUid",
+              ".write": "auth != null && auth.uid == $fromUid"
+            }
+          }
+        },
+        "nudges": {
+          "$turnKey": {
+            "$fromUid": {
+              ".read": "auth != null",
+              ".write": "auth != null && auth.uid == $fromUid"
+            }
+          }
+        },
+        "joinRequests": {
+          "$seat": {
+            ".read": "auth != null",
+            ".write": "auth != null"
+          }
+        }
+      }
+    },
+    "ginRummyOpenTables": {
+      ".read": "auth != null",
+      "$code": {
+        ".write": "auth != null && (!data.exists() || data.child('hostUid').val() == auth.uid || newData.child('hostUid').val() == auth.uid)"
+      }
+    },
+    "ginRummyHandles": {
+      ".read": "auth != null",
+      "$handle": {
+        ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid) || data.val() === auth.uid)"
+      }
+    }
+  }
+}
