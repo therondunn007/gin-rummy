@@ -27,6 +27,6 @@
   "orientation": "portrait",
   "scope": "./",
   "short_name": "Gin Rummy",
-  "start_url": "__GIN_RUMMY_LIVE_URL__",
+  "start_url": "https://gin-rummy-nu.vercel.app",
   "theme_color": "#0d3833"
 }
