@@ -29,7 +29,7 @@
         "intents": {
           "$seat": {
             ".read": "auth != null && root.child('ginRummyRooms').child($code).child('meta').child('hostUid').val() == auth.uid",
-            ".write": "auth != null && root.child('ginRummyRooms').child($code).child('players').child($seat).child('uid').val() == auth.uid && ((!newData.hasChild('type') || newData.child('type').val() == 'nudge') || (newData.child('type').val() == 'offer' && root.child('ginRummyRooms').child($code).child('public').child('phase').val() == 'playing' && ('' + root.child('ginRummyRooms').child($code).child('public').child('current').val()) == $seat) || (newData.child('type').val() == 'draw' && root.child('ginRummyRooms').child($code).child('public').child('phase').val() == 'playing' && ('' + root.child('ginRummyRooms').child($code).child('public').child('current').val()) == $seat) || (newData.child('type').val() == 'discard' && root.child('ginRummyRooms').child($code).child('public').child('phase').val() == 'playing' && ('' + root.child('ginRummyRooms').child($code).child('public').child('current').val()) == $seat))"
+            ".write": "auth != null && (root.child('ginRummyRooms').child($code).child('players').child($seat).child('uid').val() == auth.uid || root.child('ginRummyRooms').child($code).child('meta').child('hostUid').val() == auth.uid)"
           }
         },
         "ready": {
