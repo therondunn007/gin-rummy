@@ -6190,8 +6190,8 @@ function otAskJoin(code){
    play — and for as long as it runs, the table shows a red End
    voice chat button. Ending chat (the sheet) never ends voice. */
 var VC={ active:false, sid:null, stream:null, pcs:{}, people:{}, sigWatched:{}, _hb:null, _connRef:null, _connCb:null };
-var VC_BUILD='2026-12-07e';
-var VC_EX={ joinTs:0, _playBlocked:false, _playRetryBound:false, _revives:{} };
+var VC_BUILD='2026-12-14f';
+var VC_EX={ joinTs:0, _playBlocked:false, _playRetryBound:false, _revives:{}, _pendingSig:{}, _heal:{} };
 function mpChatWatch(){
   if(MP._chatWatching || !MP.roomRef) return;
   MP._chatWatching=true;
@@ -6314,7 +6314,17 @@ function vcOnPeople(){
        snapshot. One side of each pair (the smaller uid) re-offers,
        so the pair always heals itself instead of waiting on an
        offer that never comes. */
-    if(!VC.pcs[uid] && MP.uid<uid) vcCall(uid);
+    var pend=VC_EX._pendingSig[uid];
+    if(pend && pend.length && VC.people[uid] && pend[0].sid===VC.people[uid].sid){
+      VC_EX._pendingSig[uid]=[];
+      pend.forEach(function(m){ vcOnSignal(uid,m); });
+    }
+    if(!VC.pcs[uid] && MP.uid<uid && !VC_EX._heal[uid]){
+      VC_EX._heal[uid]=setTimeout(function(){
+        delete VC_EX._heal[uid];
+        if(VC.active && VC.people[uid] && !VC.pcs[uid]) vcCall(uid);
+      },4000);
+    }
   });
 }
 /* Give up on peers whose owner has been out of the voice list past
@@ -6371,12 +6381,16 @@ function vcJoin(){
      clearing the inbox loses nothing. */
   VC_EX.joinTs=Date.now();
   VC_EX._revives={};
-  if(MP.uid){ try{ mpRef('voiceSig/'+MP.uid).set(null); }catch(e){} }
+  VC_EX._pendingSig={};
+  /* NOTE: the signal inbox cannot be cleared from here — the rules
+     only let a sender write their own outbox branch, so deleting
+     voiceSig/{me} is denied. Stale signals are filtered by session
+     id in vcOnSignal instead. */
   if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof RTCPeerConnection==='undefined'){
     toast('This browser cannot do voice chat — text chat still works.');
     return;
   }
-  navigator.mediaDevices.getUserMedia({ audio:true }).then(function(stream){
+  navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true } }).then(function(stream){
     if(!MP.roomRef){ stream.getTracks().forEach(function(t){ try{ t.stop(); }catch(e){} }); return; }
     VC.stream=stream;
     VC.sid=String(MP.uid).slice(0,6)+'-'+Date.now().toString(36);
@@ -6441,7 +6455,6 @@ function vcLeave(silent){
     var vref=mpRef('voice/'+MP.uid);
     try{ vref.onDisconnect().cancel(); }catch(e){}
     vref.set(null).catch(function(){});
-    mpRef('voiceSig/'+MP.uid).set(null).catch(function(){});
   }
   VC.sid=null;
   vcSyncUI();
@@ -6489,7 +6502,8 @@ function vcShowIce(){
     var name=cleanName((VC.people[uid]||{}).name||'')||'Player';
     var st='?';
     try{ st=rec.pc.iceConnectionState||'?'; }catch(e){}
-    parts.push(name+': '+st+(rec._via?(' via '+rec._via):''));
+    var cands=Object.keys(rec._candTypes||{}).map(function(k){ return k+'×'+rec._candTypes[k]; }).join(',');
+    parts.push(name+': '+st+(rec._via?(' via '+rec._via):'')+(cands?(' ['+cands+']'):'')+(rec._iceErr?(' ICE-err '+rec._iceErr):'')+(rec._inBytes?(' in '+rec._inBytes+'B'):' in 0B'));
   });
   el.textContent='Voice build '+VC_BUILD+(parts.length?(' · Connection: '+parts.join(' · ')):'');
   /* Which path is the audio on — the TURN relay or direct? Ask each
@@ -6512,6 +6526,9 @@ function vcShowIce(){
             }
           });
         }
+        var inB=0;
+        stats.forEach(function(r){ if(r.type==='inbound-rtp' && r.kind==='audio') inB+=r.bytesReceived||0; });
+        if(inB!==rec._inBytes){ rec._inBytes=inB; vcShowIce(); }
         if(via && rec._via!==via){ rec._via=via; vcShowIce(); }
       }).catch(function(){});
     }catch(e){}
@@ -6550,15 +6567,28 @@ function vcPeer(uid){
      TURN relay is what carries the media then. The browser gathers
      candidates from every TURN server listed here in parallel, so
      if one relay fails to allocate, the others still carry the
-     call — that is the fallback. OpenRelay (Metered) is primary;
-     Viagenie/Numb and Bistri are free public backups, and
-     AnyFirewall's TCP relay covers networks that block UDP. */
-  try{ pc=new RTCPeerConnection({ iceServers:[{ urls:'stun:stun.l.google.com:19302' },{ urls:'stun:stun1.l.google.com:19302' },{ urls:'turn:free.expressturn.com:3478', username:'000000002112086430', credential:'ezQyenQh5LRfM9I3iQOLfhO4xRE=' },{ urls:'turn:free.expressturn.com:3478?transport=tcp', username:'000000002112086430', credential:'ezQyenQh5LRfM9I3iQOLfhO4xRE=' }] }); }catch(e){ return null; }
+     call — that is the fallback. ExpressTURN is the relay (UDP first, TCP for networks
+     that block UDP). If no relay candidate gathers, the
+     diagnostics line names the ICE error instead of guessing. */
+  try{ pc=new RTCPeerConnection({ iceServers:[{ urls:'stun:stun.l.google.com:19302' },{ urls:'stun:stun.expressturn.com:3478' },{ urls:'turn:free.expressturn.com:3478?transport=udp', username:'000000002112086430', credential:'ezQyenQh5LRfM9I3iQOLfhO4xRE=' },{ urls:'turn:free.expressturn.com:3478?transport=tcp', username:'000000002112086430', credential:'ezQyenQh5LRfM9I3iQOLfhO4xRE=' }], iceCandidatePoolSize:4, bundlePolicy:'max-bundle', rtcpMuxPolicy:'require' }); }catch(e){ return null; }
   var rec={ pc:pc, iceQ:[], remoteSet:false, audio:null, lostAt:0 };
   VC.pcs[uid]=rec;
   vcAddLocalTracks(pc);
+  rec._candTypes={};
+  pc.onicecandidateerror=function(ev){
+    rec._iceErr=(ev.errorCode||'?')+' '+(ev.errorText||'');
+    vcShowIce();
+  };
+  pc.onnegotiationneeded=function(){
+    if(pc.signalingState==='stable' && !rec._negotiating){
+      rec._negotiating=true;
+      setTimeout(function(){ rec._negotiating=false; if(VC.active && VC.pcs[uid]===rec) vcCall(uid); },300);
+    }
+  };
   pc.onicecandidate=function(ev){
     if(ev.candidate){
+      var ct=(ev.candidate.candidate.split(' ')[7]||'?');
+      rec._candTypes[ct]=(rec._candTypes[ct]||0)+1;
       vcSignal(uid, { kind:'ice', cand:{ candidate:ev.candidate.candidate, sdpMid:ev.candidate.sdpMid, sdpMLineIndex:ev.candidate.sdpMLineIndex } });
     }
   };
@@ -6570,7 +6600,9 @@ function vcPeer(uid){
       rec.audio.style.display='none';
       document.body.appendChild(rec.audio);
     }
+    rec.audio.muted=false; rec.audio.volume=1;
     if(ev.streams && ev.streams[0]) rec.audio.srcObject=ev.streams[0];
+    else if(ev.track){ try{ rec.audio.srcObject=new MediaStream([ev.track]); }catch(e){} }
     vcPlayAudio(rec.audio);
   };
   pc.oniceconnectionstatechange=function(){
@@ -6627,13 +6659,19 @@ function vcWatchSignals(fromUid){
 }
 function vcOnSignal(fromUid, m){
   if(!VC.active || !m) return;
-  /* Ignore signals older than this session started — a stale offer or
-     answer replayed from the inbox would corrupt the new call. */
-  if(VC_EX.joinTs && m.ts && m.ts<VC_EX.joinTs) return;
-  /* Ignore signals from an earlier voice session of the same player —
-     their inbox keeps old offers, and only the live session counts. */
+  /* Session-id filter only — never compare sender timestamps to this
+     phone's clock; a skewed clock silently dropped every signal.
+     If presence still shows their OLD session, their new offer beat
+     the presence snapshot: queue it and replay when presence catches
+     up (vcOnPeople), instead of dropping it forever — child_added
+     never refires, so a dropped offer meant permanent 'checking'. */
   var their=(VC.people||{})[fromUid];
-  if(their && their.sid && m.sid && m.sid!==their.sid) return;
+  if(their && their.sid && m.sid && m.sid!==their.sid){
+    var q=VC_EX._pendingSig[fromUid]||(VC_EX._pendingSig[fromUid]=[]);
+    if(q.length && q[0].sid!==m.sid) q.length=0;
+    if(q.length<60) q.push(m);
+    return;
+  }
   var rec=vcPeer(fromUid); if(!rec) return;
   var pc=rec.pc;
   if(m.kind==='offer' && m.sdp){
