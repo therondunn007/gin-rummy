@@ -6190,7 +6190,7 @@ function otAskJoin(code){
    play — and for as long as it runs, the table shows a red End
    voice chat button. Ending chat (the sheet) never ends voice. */
 var VC={ active:false, sid:null, stream:null, pcs:{}, people:{}, sigWatched:{}, _hb:null, _connRef:null, _connCb:null };
-var VC_BUILD='2026-12-14g';
+var VC_BUILD='2026-12-14h';
 var VC_EX={ joinTs:0, _playBlocked:false, _playRetryBound:false, _revives:{}, _pendingSig:{}, _heal:{} };
 function mpChatWatch(){
   if(MP._chatWatching || !MP.roomRef) return;
@@ -6390,7 +6390,7 @@ function vcJoin(){
     toast('This browser cannot do voice chat — text chat still works.');
     return;
   }
-  navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true } }).then(function(stream){
+  Promise.all([navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true } }), vcFetchIce()]).then(function(joined){ var stream=joined[0];
     if(!MP.roomRef){ stream.getTracks().forEach(function(t){ try{ t.stop(); }catch(e){} }); return; }
     VC.stream=stream;
     VC.sid=String(MP.uid).slice(0,6)+'-'+Date.now().toString(36);
@@ -6508,7 +6508,7 @@ function vcShowIce(){
     var errs=Object.keys(rec._iceErrs||{}).map(function(u){ return u+'='+rec._iceErrs[u]; }).join(' ');
     parts.push(name+': '+st+'/'+gather+noRelay+(rec._via?(' via '+rec._via):'')+(cands?(' ['+cands+']'):'')+(errs?(' ICE-err '+errs):'')+(rec._inBytes?(' in '+rec._inBytes+'B'):' in 0B'));
   });
-  el.textContent='Voice build '+VC_BUILD+(parts.length?(' · Connection: '+parts.join(' · ')):'');
+  el.textContent='Voice build '+VC_BUILD+' · relays: ExpressTURN'+(VC_ICE.cfUrls?('+Cloudflare×'+VC_ICE.cfUrls):' only')+(parts.length?(' · Connection: '+parts.join(' · ')):'');
   /* Which path is the audio on — the TURN relay or direct? Ask each
      peer connection for its selected candidate pair. This updates
      the line when the answer comes back. */
@@ -6561,6 +6561,54 @@ function vcRetryPlay(){
   });
   vcSyncUI();
 }
+var VC_BASE_ICE=[{ urls:'stun:stun.l.google.com:19302' },{ urls:'stun:stun.expressturn.com:3478' },{ urls:'turn:free.expressturn.com:3478?transport=udp', username:'000000002112086430', credential:'ezQyenQh5LRfM9I3iQOLfhO4xRE=' },{ urls:'turn:free.expressturn.com:3478?transport=tcp', username:'000000002112086430', credential:'ezQyenQh5LRfM9I3iQOLfhO4xRE=' }];
+
+/* Backup relay: short-lived Cloudflare TURN credentials from our own
+   api/turn-credentials endpoint (the long-term key stays server-side).
+   Fetched before the first peer connection is created and merged with
+   ExpressTURN + STUN, so if either relay dies the other still carries
+   the call. Any failure — endpoint not configured yet, timeout, bad
+   shape — resolves to null and voice uses ExpressTURN alone, exactly
+   as before. Cached 12h; credentials themselves live 24h. */
+var VC_ICE={ servers:null, cfUrls:0, fetchedAt:0, promise:null };
+function vcFetchIce(){
+  if(VC_ICE.servers && Date.now()-VC_ICE.fetchedAt<12*3600*1000) return Promise.resolve(VC_ICE.servers);
+  if(VC_ICE.promise) return VC_ICE.promise;
+  VC_ICE.promise=new Promise(function(resolve){
+    var done=false;
+    function finish(servers){ if(done) return; done=true; VC_ICE.promise=null; resolve(servers||null); }
+    var timer=setTimeout(function(){ finish(null); },4000);
+    try{
+      var user=(window.firebase && firebase.auth) ? firebase.auth().currentUser : null;
+      if(!user || !user.getIdToken){ clearTimeout(timer); finish(null); return; }
+      user.getIdToken().then(function(idToken){
+        return fetch('api/turn-credentials',{ method:'POST', headers:{ 'Authorization':'Bearer '+idToken } });
+      }).then(function(r){
+        if(!r.ok) throw new Error('turn '+r.status);
+        return r.json();
+      }).then(function(data){
+        clearTimeout(timer);
+        var list=(data && Array.isArray(data.iceServers)) ? data.iceServers.filter(function(s){
+          return s && (typeof s.urls==='string' || Array.isArray(s.urls));
+        }) : [];
+        if(!list.length){ finish(null); return; }
+        VC_ICE.servers=list;
+        VC_ICE.fetchedAt=Date.now();
+        VC_ICE.cfUrls=list.reduce(function(n,s){
+          var u=Array.isArray(s.urls)?s.urls:[s.urls];
+          return n+u.filter(function(x){ return /^turns?:/.test(x); }).length;
+        },0);
+        vcShowIce();
+        finish(list);
+      }).catch(function(){ clearTimeout(timer); finish(null); });
+    }catch(e){ clearTimeout(timer); finish(null); }
+  });
+  return VC_ICE.promise;
+}
+function vcIceServers(){
+  var base=VC_BASE_ICE.slice();
+  return VC_ICE.servers ? base.concat(VC_ICE.servers) : base;
+}
 function vcPeer(uid){
   if(VC.pcs[uid]) return VC.pcs[uid];
   var pc=null;
@@ -6573,7 +6621,7 @@ function vcPeer(uid){
      call — that is the fallback. ExpressTURN is the relay (UDP first, TCP for networks
      that block UDP). If no relay candidate gathers, the
      diagnostics line names the ICE error instead of guessing. */
-  try{ pc=new RTCPeerConnection({ iceServers:[{ urls:'stun:stun.l.google.com:19302' },{ urls:'stun:stun.expressturn.com:3478' },{ urls:'turn:free.expressturn.com:3478?transport=udp', username:'000000002112086430', credential:'ezQyenQh5LRfM9I3iQOLfhO4xRE=' },{ urls:'turn:free.expressturn.com:3478?transport=tcp', username:'000000002112086430', credential:'ezQyenQh5LRfM9I3iQOLfhO4xRE=' }], iceCandidatePoolSize:4, bundlePolicy:'max-bundle', rtcpMuxPolicy:'require' }); }catch(e){ return null; }
+  try{ pc=new RTCPeerConnection({ iceServers:vcIceServers(), iceCandidatePoolSize:4, bundlePolicy:'max-bundle', rtcpMuxPolicy:'require' }); }catch(e){ return null; }
   var rec={ pc:pc, iceQ:[], remoteSet:false, audio:null, lostAt:0 };
   VC.pcs[uid]=rec;
   vcAddLocalTracks(pc);
