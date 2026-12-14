@@ -8,7 +8,15 @@ const DB_URL = 'https://spades-multiplayer-65d6c-default-rtdb.firebaseio.com';
 
 function getApp() {
   if (admin.apps.length) return admin.apps[0];
-  const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+  if (!process.env.FIREBASE_SERVICE_ACCOUNT) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT not configured');
+  }
+  let sa;
+  try { sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT); }
+  catch (e) { throw new Error('FIREBASE_SERVICE_ACCOUNT is not valid JSON'); }
+  if (!sa || !sa.project_id || !sa.client_email || !sa.private_key) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT not configured');
+  }
   return admin.initializeApp({
     credential: admin.credential.cert(sa),
     databaseURL: DB_URL,
@@ -61,7 +69,11 @@ module.exports = async (req, res) => {
     }
     return res.status(200).json({ checked: Object.keys(rooms).length, deleted, kept });
   } catch (e) {
-    console.error('cleanup failed', e);
-    return res.status(500).json({ error: 'cleanup failed' });
+    // Code/message only — never key material. A dedicated push service
+    // account without RTDB write (roles/firebasedatabase.admin) fails
+    // here too, since cleanup shares FIREBASE_SERVICE_ACCOUNT.
+    const detail = String((e && (e.code || e.message)) || 'unknown').slice(0, 200);
+    console.error('cleanup failed', detail);
+    return res.status(500).json({ error: 'cleanup failed: ' + detail });
   }
 };
