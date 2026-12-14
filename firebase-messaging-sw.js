@@ -1,5 +1,7 @@
 // Firebase Cloud Messaging service worker for Gin Rummy.
-// Registered automatically by Firebase Messaging as /firebase-messaging-sw.js.
+// Registered automatically by Firebase Messaging as /firebase-messaging-sw.js
+// under its own /firebase-cloud-messaging-push-scope. Never register it
+// manually at scope '/' — that collides with the app's /sw.js.
 // Shows the "someone joined your table" and "the host started the game"
 // notifications when the app is closed; tapping one opens the game
 // straight at that table.
@@ -16,7 +18,7 @@ messaging.onBackgroundMessage(function (payload) {
   var title = notif.title || 'Someone joined your Gin Rummy table';
   var body = notif.body || 'Tap to jump in.';
   var url = data.url || 'https://gin-rummy-nu.vercel.app';
-  self.registration.showNotification(title, {
+  return self.registration.showNotification(title, {
     body: body,
     icon: '/icon-192.png',
     badge: '/icon-192.png',

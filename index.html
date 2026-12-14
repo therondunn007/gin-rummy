@@ -3575,13 +3575,7 @@ function mpQueueMaybeOffer(){
   var hold={ uid:first.uid, seat:seat, until:Date.now()+MP_QUEUE_HOLD_MS };
   MP._queueHoldWritten=hold;
   mpRef('queueHold').set(hold).then(function(){
-    try{
-      fetch('/api/queue-notify', {
-        method:'POST',
-        headers:{ 'Content-Type':'application/json' },
-        body:JSON.stringify({ room:MP.code, uid:first.uid })
-      }).catch(function(){});
-    }catch(e){}
+    pushPost('/api/queue-notify', { room:MP.code, uid:first.uid });
   }).catch(function(){});
 }
 /* Driving side: an unclaimed hold expires — that player leaves the
@@ -4063,14 +4057,8 @@ function nudgeButtonFor(viewIdx){
    on copies of the game where /api/nudge-notify doesn't exist the
    POST simply fails in silence, like the other notify calls. */
 function mpNotifyNudge(toUid){
-  try{
-    if(!MP.code || !MP.uid || !toUid) return;
-    fetch('/api/nudge-notify', {
-      method:'POST',
-      headers:{ 'Content-Type':'application/json' },
-      body:JSON.stringify({ room:MP.code, fromUid:MP.uid, toUid:toUid })
-    }).catch(function(){});
-  }catch(e){}
+  if(!MP.code || !MP.uid || !toUid) return;
+  pushPost('/api/nudge-notify', { room:MP.code, fromUid:MP.uid, toUid:toUid });
 }
 function mpSendNudge(viewIdx){
   if(!MP.active || !G || MP._nudgedKey===MP._turnKey) return;
@@ -4497,15 +4485,20 @@ try{ mpLoadSdk().catch(function(){}); }catch(e){}
    own /api/notify endpoint, which pushes a pop-up to every other seated
    player's phone — even with the app closed. Tapping the pop-up opens
    the game at that table (handled by /firebase-messaging-sw.js, which
-   the messaging SDK registers itself — this page never registers a
-   service worker). Everything here is guarded: no Notification /
+   the messaging SDK registers itself under its own
+   /firebase-cloud-messaging-push-scope — this page must NEVER register
+   it manually, and never at scope '/', where it would collide with the
+   app's own /sw.js and closed-app pushes would be silently dropped).
+   Everything here is guarded: no Notification /
    serviceWorker / PushManager support means no prompt, no error, and
    multiplayer works exactly as before. The VAPID key is public by
    design — it only identifies this app to the push services. */
 var PUSH_VAPID_KEY='BKwmI-dy5JBzPoN1fQNN50k89tTGWarYQiecOGRI3sWX8CJhD2z1vc28YmsC9OdOOaqusV5cVY805Iei-zMRDvI';
 var PUSH_ASKED_KEY='ginrummy.pushAsked.v1';
 var PUSH_TOKEN_KEY='ginrummy.pushToken.v1';
-var pushMessaging=null, pushSdkPromise=null;
+var PUSH_OFF_KEY='ginrummy.pushOff.v1';
+var pushMessaging=null, pushSdkPromise=null, pushEnablePromise=null;
+function pushIsOff(){ try{ return !!localStorage.getItem(PUSH_OFF_KEY); }catch(e){ return false; } }
 function pushSupported(){
   return ('Notification' in window) && ('serviceWorker' in navigator) && ('PushManager' in window);
 }
@@ -4513,7 +4506,7 @@ function pushSaved(){
   try{ return JSON.parse(localStorage.getItem(PUSH_TOKEN_KEY)||'null'); }catch(e){ return null; }
 }
 function pushIsOn(){ var s=pushSaved(); return !!(s && s.token); }
-function pushSyncMenuHint(){ var h=$('notifyHint'); if(h) h.textContent=pushIsOn()?'on':'off'; }
+function pushSyncMenuHint(){ var h=$('notifyHint'); if(h) h.textContent=(pushIsOn() && ('Notification' in window) && Notification.permission==='granted' && !pushIsOff())?'on':'off'; }
 function mpLoadMessagingSdk(){
   if(window.firebase && window.firebase.messaging) return Promise.resolve();
   if(pushSdkPromise) return pushSdkPromise;
@@ -4552,9 +4545,11 @@ function pushInitMessaging(){
       }
       if(data.type==='start'){
         toast((cleanName(data.hostName||'')||'The host')+' started the game ♥');
+      }else if(data.type==='queue'){
+        toast('🎉 A seat opened at your table — tap Join to take it ♥');
       }else{
         var who=cleanName(data.joinerName||'')||'Someone';
-        toast(note.body || (who+' joined your table ♥'));
+        toast(who+' joined your table ♥');
       }
       try{ beep(880,0.09,0.05); }catch(e){}
     });
@@ -4571,7 +4566,15 @@ function pushInitMessaging(){
 function pushSaveToken(token){
   if(!token || !MP.db || !MP.uid) return Promise.resolve(false);
   var saved=pushSaved();
-  if(saved && saved.token===token && saved.uid===MP.uid){ pushSyncMenuHint(); return Promise.resolve(true); }
+  if(saved && saved.token===token && saved.uid===MP.uid && saved.key){
+    return MP.db.ref('pushTokens/'+MP.uid+'/'+saved.key).once('value').then(function(snap){
+      if(snap.exists()){ pushSyncMenuHint(); return true; }
+      /* Pruned server-side — rewrite the same entry so pushes resume. */
+      return MP.db.ref('pushTokens/'+MP.uid+'/'+saved.key)
+        .set({ token:token, at:Date.now() })
+        .then(function(){ pushSyncMenuHint(); return true; });
+    }).catch(function(){ return false; });
+  }
   var ref=MP.db.ref('pushTokens/'+MP.uid).push();
   return ref.set({ token:token, at:Date.now() }).then(function(){
     /* A refreshed token replaces the old one — drop the stale entry. */
@@ -4585,18 +4588,30 @@ function pushSaveToken(token){
 }
 function pushEnable(){
   if(!pushSupported()) return Promise.resolve(false);
-  return pushInitMessaging().then(function(msg){
+  if(pushEnablePromise) return pushEnablePromise;
+  pushEnablePromise=pushInitMessaging().then(function(msg){
     if(!msg) return false;
     return Notification.requestPermission().then(function(perm){
       if(perm!=='granted') return false;
+      /* No serviceWorkerRegistration on purpose: the SDK registers
+         /firebase-messaging-sw.js under its own push scope. Passing
+         the app worker (scope '/') would break closed-app push. */
       return msg.getToken({ vapidKey:PUSH_VAPID_KEY }).then(function(token){
         if(!token) return false;
         return pushSaveToken(token);
       });
     });
-  }).catch(function(){ return false; });
+  }).then(function(ok){
+    if(ok){ try{ localStorage.removeItem(PUSH_OFF_KEY); }catch(e){} pushSyncMenuHint(); }
+    return ok;
+  }).catch(function(e){
+    try{ console.warn('push enable failed:', (e && (e.code || e.message)) || e); }catch(_e){}
+    return false;
+  }).then(function(ok){ pushEnablePromise=null; return ok; });
+  return pushEnablePromise;
 }
 function pushDisable(){
+  try{ localStorage.setItem(PUSH_OFF_KEY,'1'); }catch(e){}
   var saved=pushSaved();
   var jobs=[];
   if(saved && saved.key && MP.db && MP.uid){
@@ -4609,13 +4624,20 @@ function pushDisable(){
   }
   return Promise.all(jobs).then(function(){ pushSyncMenuHint(); });
 }
-/* Ask once — the first time this player creates or joins a table. */
+/* Ask once — on first open and when this player creates or joins a
+   table. If permission is already granted, silently re-register every
+   time instead: tokens and anonymous uids rotate and the server prunes
+   dead tokens, so a token saved in localStorage proves nothing. An
+   explicit menu "off" and a browser "denied" are both respected. */
 function pushMaybeAsk(){
   if(!pushSupported()) return;
-  if(pushIsOn()) return;
+  if(Notification.permission==='granted'){
+    if(!pushIsOff()) pushEnable();
+    return;
+  }
+  if(pushIsOff()) return;
   var asked=false;
   try{ asked=!!localStorage.getItem(PUSH_ASKED_KEY); }catch(e){}
-  if(Notification.permission==='granted'){ pushEnable(); return; }
   if(asked || Notification.permission==='denied') return;
   var ov=$('notifyOverlay'); if(ov) ov.classList.add('on');
 }
@@ -4624,29 +4646,31 @@ function pushMarkAsked(){ try{ localStorage.setItem(PUSH_ASKED_KEY,'1'); }catch(
    the join, never shows an error — on copies of the game where
    /api/notify doesn't exist (the downloaded file, other links) the
    POST simply fails in silence. */
-function mpNotifyJoined(){
+function pushPost(path, body){
   try{
-    if(!MP.code || !MP.uid) return;
-    fetch('/api/notify', {
+    fetch(path, {
       method:'POST',
       headers:{ 'Content-Type':'application/json' },
-      body:JSON.stringify({ room:MP.code, joinerUid:MP.uid, joinerName:mpMyName() })
+      body:JSON.stringify(body)
+    }).then(function(r){
+      return r.json().catch(function(){ return null; }).then(function(j){
+        if(!r.ok || (j && (j.error || (j.failed && !j.sent))))
+          try{ console.warn('push notify', path, r.status, (j && (j.error || j.reason)) || ''); }catch(e){}
+      });
     }).catch(function(){});
   }catch(e){}
+}
+function mpNotifyJoined(){
+  if(!MP.code || !MP.uid) return;
+  pushPost('/api/notify', { room:MP.code, joinerUid:MP.uid, joinerName:mpMyName() });
 }
 /* Fire-and-forget: the host started the game, so tell the rest of the
    table. Never blocks the start, never shows an error — on copies of
    the game where /api/game-start doesn't exist the POST simply fails
    in silence. */
 function mpNotifyGameStarted(){
-  try{
-    if(!MP.code || !MP.uid) return;
-    fetch('/api/game-start', {
-      method:'POST',
-      headers:{ 'Content-Type':'application/json' },
-      body:JSON.stringify({ room:MP.code, hostUid:MP.uid, hostName:mpMyName() })
-    }).catch(function(){});
-  }catch(e){}
+  if(!MP.code || !MP.uid) return;
+  pushPost('/api/game-start', { room:MP.code, hostUid:MP.uid, hostName:mpMyName() });
 }
 
 /* ================= Join as teammate or opponent =================
