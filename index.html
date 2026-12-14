@@ -1074,7 +1074,7 @@ a.ghost-btn{text-align:center;text-decoration:none;color:var(--text);box-sizing:
     </div>
     <h3>🎤 Voice chat</h3>
     <p class="small muted" id="voiceStatus">Join voice chat to talk live with the table. It keeps running while you play — close this sheet and keep talking.</p>
-    <p class="small muted" id="voiceDiag"></p>
+    <p class="small muted" id="voiceDiag" style="overflow-wrap:anywhere;word-break:break-word"></p>
     <div class="menu-list">
       <button id="voiceJoinBtn"><span>🎤 Join voice chat</span><span class="hint">uses your microphone</span></button>
       <button id="voiceEndBtn" style="display:none"><span>🔇 End voice chat</span><span class="hint">for everyone on your phone</span></button>
@@ -6190,7 +6190,7 @@ function otAskJoin(code){
    play — and for as long as it runs, the table shows a red End
    voice chat button. Ending chat (the sheet) never ends voice. */
 var VC={ active:false, sid:null, stream:null, pcs:{}, people:{}, sigWatched:{}, _hb:null, _connRef:null, _connCb:null };
-var VC_BUILD='2026-12-14i';
+var VC_BUILD='2026-12-14j';
 var VC_EX={ joinTs:0, _playBlocked:false, _playRetryBound:false, _revives:{}, _pendingSig:{}, _heal:{} };
 function mpChatWatch(){
   if(MP._chatWatching || !MP.roomRef) return;
