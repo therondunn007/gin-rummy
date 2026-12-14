@@ -54,6 +54,14 @@ function normalizeIceServers(payload) {
 let cache = { iceServers: null, expiresAt: 0 };
 const TTL_SECONDS = 86400;
 
+// Lengths only (never values): lets a screenshot show whether the
+// values typed into Vercel were truncated or corrupted in transit.
+function envLengths() {
+  const keyId = (process.env.CLOUDFLARE_TURN_KEY_ID || '').trim();
+  const apiToken = (process.env.CLOUDFLARE_TURN_API_TOKEN || '').trim();
+  return ':keyIdLen=' + keyId.length + ':tokenLen=' + apiToken.length;
+}
+
 async function mintCredentials() {
   const now = Date.now();
   if (cache.iceServers && now < cache.expiresAt) return cache.iceServers;
@@ -72,10 +80,10 @@ async function mintCredentials() {
     }
   );
   if (!resp.ok) {
-    throw new Error('cloudflare_turn_http_' + resp.status);
+    throw new Error('cloudflare_turn_http_' + resp.status + envLengths());
   }
   const iceServers = normalizeIceServers(await resp.json());
-  if (!iceServers) throw new Error('cloudflare_turn_bad_shape');
+  if (!iceServers) throw new Error('cloudflare_turn_bad_shape' + envLengths());
   cache = { iceServers, expiresAt: now + (TTL_SECONDS * 1000) / 2 };
   return iceServers;
 }
@@ -111,8 +119,10 @@ module.exports = async (req, res) => {
     const iceServers = await mintCredentials();
     return res.status(200).json({ ok: true, iceServers });
   } catch (e) {
-    console.error('turn-credentials: ' + (e && e.message ? e.message : 'unknown'));
-    return res.status(502).json({ ok: false, error: 'backup_relay_unavailable', detail: (e && e.message ? String(e.message).slice(0,80) : 'unknown') });
+    let detail = (e && e.message ? String(e.message) : 'unknown');
+    if (detail.indexOf('keyIdLen=') === -1) detail += envLengths();
+    console.error('turn-credentials: ' + detail);
+    return res.status(502).json({ ok: false, error: 'backup_relay_unavailable', detail: detail.slice(0, 160) });
   }
 };
 
