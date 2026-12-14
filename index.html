@@ -6190,7 +6190,7 @@ function otAskJoin(code){
    play — and for as long as it runs, the table shows a red End
    voice chat button. Ending chat (the sheet) never ends voice. */
 var VC={ active:false, sid:null, stream:null, pcs:{}, people:{}, sigWatched:{}, _hb:null, _connRef:null, _connCb:null };
-var VC_BUILD='2026-12-14f';
+var VC_BUILD='2026-12-14g';
 var VC_EX={ joinTs:0, _playBlocked:false, _playRetryBound:false, _revives:{}, _pendingSig:{}, _heal:{} };
 function mpChatWatch(){
   if(MP._chatWatching || !MP.roomRef) return;
@@ -6503,7 +6503,10 @@ function vcShowIce(){
     var st='?';
     try{ st=rec.pc.iceConnectionState||'?'; }catch(e){}
     var cands=Object.keys(rec._candTypes||{}).map(function(k){ return k+'×'+rec._candTypes[k]; }).join(',');
-    parts.push(name+': '+st+(rec._via?(' via '+rec._via):'')+(cands?(' ['+cands+']'):'')+(rec._iceErr?(' ICE-err '+rec._iceErr):'')+(rec._inBytes?(' in '+rec._inBytes+'B'):' in 0B'));
+    var gather=''; try{ gather=rec.pc.iceGatheringState||''; }catch(e){}
+    var noRelay=(gather==='complete' && !(rec._candTypes&&rec._candTypes.relay))?' NO-RELAY':'';
+    var errs=Object.keys(rec._iceErrs||{}).map(function(u){ return u+'='+rec._iceErrs[u]; }).join(' ');
+    parts.push(name+': '+st+'/'+gather+noRelay+(rec._via?(' via '+rec._via):'')+(cands?(' ['+cands+']'):'')+(errs?(' ICE-err '+errs):'')+(rec._inBytes?(' in '+rec._inBytes+'B'):' in 0B'));
   });
   el.textContent='Voice build '+VC_BUILD+(parts.length?(' · Connection: '+parts.join(' · ')):'');
   /* Which path is the audio on — the TURN relay or direct? Ask each
@@ -6575,10 +6578,15 @@ function vcPeer(uid){
   VC.pcs[uid]=rec;
   vcAddLocalTracks(pc);
   rec._candTypes={};
+  rec._iceErrs={};
   pc.onicecandidateerror=function(ev){
-    rec._iceErr=(ev.errorCode||'?')+' '+(ev.errorText||'');
+    /* Keep one error per ICE server URL — overwriting a single slot
+       hid whether the 701 came from STUN or from TURN, and a 401
+       (bad credentials) could be masked by a later 701. */
+    rec._iceErrs[ev.url||'?']=(ev.errorCode||'?')+' '+(ev.errorText||'');
     vcShowIce();
   };
+  pc.onicegatheringstatechange=function(){ vcShowIce(); };
   pc.onnegotiationneeded=function(){
     if(pc.signalingState==='stable' && !rec._negotiating){
       rec._negotiating=true;
