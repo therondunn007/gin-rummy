@@ -6190,7 +6190,7 @@ function otAskJoin(code){
    play — and for as long as it runs, the table shows a red End
    voice chat button. Ending chat (the sheet) never ends voice. */
 var VC={ active:false, sid:null, stream:null, pcs:{}, people:{}, sigWatched:{}, _hb:null, _connRef:null, _connCb:null };
-var VC_BUILD='2026-12-14h';
+var VC_BUILD='2026-12-14i';
 var VC_EX={ joinTs:0, _playBlocked:false, _playRetryBound:false, _revives:{}, _pendingSig:{}, _heal:{} };
 function mpChatWatch(){
   if(MP._chatWatching || !MP.roomRef) return;
@@ -6508,7 +6508,7 @@ function vcShowIce(){
     var errs=Object.keys(rec._iceErrs||{}).map(function(u){ return u+'='+rec._iceErrs[u]; }).join(' ');
     parts.push(name+': '+st+'/'+gather+noRelay+(rec._via?(' via '+rec._via):'')+(cands?(' ['+cands+']'):'')+(errs?(' ICE-err '+errs):'')+(rec._inBytes?(' in '+rec._inBytes+'B'):' in 0B'));
   });
-  el.textContent='Voice build '+VC_BUILD+' · relays: ExpressTURN'+(VC_ICE.cfUrls?('+Cloudflare×'+VC_ICE.cfUrls):' only')+(parts.length?(' · Connection: '+parts.join(' · ')):'');
+  el.textContent='Voice build '+VC_BUILD+' · relays: ExpressTURN'+(VC_ICE.cfUrls?('+Cloudflare×'+VC_ICE.cfUrls):(' only'+(VC_ICE.err?(' (backup: '+VC_ICE.err+')'):'')))+(parts.length?(' · Connection: '+parts.join(' · ')):'');
   /* Which path is the audio on — the TURN relay or direct? Ask each
      peer connection for its selected candidate pair. This updates
      the line when the answer comes back. */
@@ -6570,38 +6570,57 @@ var VC_BASE_ICE=[{ urls:'stun:stun.l.google.com:19302' },{ urls:'stun:stun.expre
    the call. Any failure — endpoint not configured yet, timeout, bad
    shape — resolves to null and voice uses ExpressTURN alone, exactly
    as before. Cached 12h; credentials themselves live 24h. */
-var VC_ICE={ servers:null, cfUrls:0, fetchedAt:0, promise:null };
+var VC_ICE={ servers:null, cfUrls:0, fetchedAt:0, promise:null, err:'' };
 function vcFetchIce(){
   if(VC_ICE.servers && Date.now()-VC_ICE.fetchedAt<12*3600*1000) return Promise.resolve(VC_ICE.servers);
   if(VC_ICE.promise) return VC_ICE.promise;
-  VC_ICE.promise=new Promise(function(resolve){
-    var done=false;
-    function finish(servers){ if(done) return; done=true; VC_ICE.promise=null; resolve(servers||null); }
-    var timer=setTimeout(function(){ finish(null); },4000);
-    try{
-      var user=(window.firebase && firebase.auth) ? firebase.auth().currentUser : null;
-      if(!user || !user.getIdToken){ clearTimeout(timer); finish(null); return; }
-      user.getIdToken().then(function(idToken){
-        return fetch('api/turn-credentials',{ method:'POST', headers:{ 'Authorization':'Bearer '+idToken } });
-      }).then(function(r){
-        if(!r.ok) throw new Error('turn '+r.status);
-        return r.json();
-      }).then(function(data){
-        clearTimeout(timer);
-        var list=(data && Array.isArray(data.iceServers)) ? data.iceServers.filter(function(s){
-          return s && (typeof s.urls==='string' || Array.isArray(s.urls));
-        }) : [];
-        if(!list.length){ finish(null); return; }
-        VC_ICE.servers=list;
-        VC_ICE.fetchedAt=Date.now();
-        VC_ICE.cfUrls=list.reduce(function(n,s){
-          var u=Array.isArray(s.urls)?s.urls:[s.urls];
-          return n+u.filter(function(x){ return /^turns?:/.test(x); }).length;
-        },0);
-        vcShowIce();
-        finish(list);
-      }).catch(function(){ clearTimeout(timer); finish(null); });
-    }catch(e){ clearTimeout(timer); finish(null); }
+  VC_ICE.err='fetching';
+  function attempt(n){
+    return new Promise(function(resolve){
+      var done=false;
+      function finish(servers,err){ if(done) return; done=true; if(err) VC_ICE.err=err; resolve(servers||null); }
+      var timer=setTimeout(function(){ finish(null,'timeout'); },10000);
+      function go(user){
+        if(!user || !user.getIdToken){ clearTimeout(timer); finish(null,'no-auth-user'); return; }
+        user.getIdToken().then(function(idToken){
+          return fetch('/api/turn-credentials',{ method:'POST', headers:{ 'Authorization':'Bearer '+idToken } });
+        }).then(function(r){
+          return r.json().catch(function(){ return null; }).then(function(data){
+            if(!r.ok){ clearTimeout(timer); finish(null,'http'+r.status+((data&&data.error)?(':'+data.error):'')+((data&&data.detail)?(':'+data.detail):'')); return; }
+            clearTimeout(timer);
+            var list=(data && Array.isArray(data.iceServers)) ? data.iceServers.filter(function(x){
+              return x && (typeof x.urls==='string' || Array.isArray(x.urls));
+            }) : [];
+            if(!list.length){ finish(null,'bad-shape'); return; }
+            VC_ICE.servers=list; VC_ICE.fetchedAt=Date.now(); VC_ICE.err='';
+            VC_ICE.cfUrls=list.reduce(function(m,x){
+              var u=Array.isArray(x.urls)?x.urls:[x.urls];
+              return m+u.filter(function(y){ return /^turns?:/.test(y); }).length;
+            },0);
+            finish(list);
+          });
+        }).catch(function(e){ clearTimeout(timer); finish(null,'network'); });
+      }
+      try{
+        var auth=(window.firebase && firebase.auth) ? firebase.auth() : null;
+        if(!auth){ clearTimeout(timer); finish(null,'no-firebase'); return; }
+        if(auth.currentUser){ go(auth.currentUser); return; }
+        var waited=false;
+        var unsub=auth.onAuthStateChanged(function(u){
+          if(waited) return; waited=true; try{ unsub(); }catch(e){}
+          go(u);
+        });
+        setTimeout(function(){ if(!waited){ waited=true; try{ unsub(); }catch(e){} go(auth.currentUser); } },3000);
+      }catch(e){ clearTimeout(timer); finish(null,'exception'); }
+    });
+  }
+  VC_ICE.promise=attempt(1).then(function(servers){
+    if(servers) return servers;
+    return new Promise(function(r){ setTimeout(r,800); }).then(function(){ return attempt(2); });
+  }).then(function(servers){
+    VC_ICE.promise=null;
+    try{ vcShowIce(); }catch(e){}
+    return servers;
   });
   return VC_ICE.promise;
 }
