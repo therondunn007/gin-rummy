@@ -57,8 +57,8 @@ const TTL_SECONDS = 86400;
 async function mintCredentials() {
   const now = Date.now();
   if (cache.iceServers && now < cache.expiresAt) return cache.iceServers;
-  const keyId = process.env.CLOUDFLARE_TURN_KEY_ID;
-  const apiToken = process.env.CLOUDFLARE_TURN_API_TOKEN;
+  const keyId = (process.env.CLOUDFLARE_TURN_KEY_ID || '').trim();
+  const apiToken = (process.env.CLOUDFLARE_TURN_API_TOKEN || '').trim();
   const resp = await fetch(
     'https://rtc.live.cloudflare.com/v1/turn/keys/' +
       encodeURIComponent(keyId) + '/credentials/generate-ice-servers',
@@ -112,7 +112,7 @@ module.exports = async (req, res) => {
     return res.status(200).json({ ok: true, iceServers });
   } catch (e) {
     console.error('turn-credentials: ' + (e && e.message ? e.message : 'unknown'));
-    return res.status(502).json({ ok: false, error: 'backup_relay_unavailable' });
+    return res.status(502).json({ ok: false, error: 'backup_relay_unavailable', detail: (e && e.message ? String(e.message).slice(0,80) : 'unknown') });
   }
 };
 
