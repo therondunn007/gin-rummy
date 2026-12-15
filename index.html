@@ -4457,7 +4457,9 @@ function mpConnect(){
      so invites and nudges addressed to one uid never showed on the
      phone listening under another. */
   if(mpConnectPromise) return mpConnectPromise;
-  mpConnectPromise=mpConnectOnce().catch(function(e){ mpConnectPromise=null; throw e; });
+  mpConnectPromise=Promise.race([mpConnectOnce(), new Promise(function(res, rej){
+    setTimeout(function(){ rej(new Error('timeout:sign-in')); }, 20000);
+  })]).catch(function(e){ mpConnectPromise=null; throw e; });
   return mpConnectPromise;
 }
 function mpConnectOnce(){
@@ -4839,7 +4841,8 @@ function mpJoinError(err, code){
     if(code) mpOfferQueue(code);
     else mpSetStatus('That table is full.');
   }
-  else mpSetStatus('Could not connect to the multiplayer service. Check your internet connection and try again — solo play still works offline.');
+  else if(m.indexOf('timeout:')===0) mpSetStatus('Joining timed out at the '+m.slice(8)+' step — the connection dropped. Check Wi-Fi/mobile data, then tap Join table again.');
+  else mpSetStatus('Could not connect to the multiplayer service'+(m?(' ('+m.slice(0,80)+')'):'')+'. Check your internet connection and try again — solo play still works offline.');
 }
 /* ---- Joining means playing under a name ----
    Every seat at a table carries the name its player chose, and the
@@ -4882,6 +4885,31 @@ function mpJoinNameCancel(){
   $('joinNameOverlay').classList.remove('on');
   mpSetStatus('Joining a table needs a name first — tap Join when you\'ve picked one.');
 }
+
+/* Join watchdog + seat reclaim (2026-12-14n): Firebase once()/update()
+   promises never settle while the connection is down — they queue
+   silently — so a join on a flaky network sat on "Connecting…"
+   forever with no error and no way out but closing the app. Every
+   leg of the join now times out and names itself. And a seat left
+   under this phone's own game name by a dead identity (uid split)
+   is reclaimable: same name, not the host's seat -> it is yours. */
+var MP_JOIN_GEN=0;
+function mpWithTimeout(p, ms, label){
+  return Promise.race([p, new Promise(function(res, rej){
+    setTimeout(function(){ rej(new Error('timeout:'+label)); }, ms);
+  })]);
+}
+function mpSeatByName(players, meta){
+  var me=cleanName(customNames.you).toLowerCase();
+  if(!me || me==='you') return -1;
+  var found=-1;
+  Object.keys(players||{}).forEach(function(k){
+    var p=players[k];
+    if(p && p.uid && p.uid!==MP.uid && (!meta || p.uid!==meta.hostUid)
+       && cleanName(p.name).toLowerCase()===me) found=parseInt(k,10);
+  });
+  return found;
+}
 function mpJoin(code, pref){
   code=(code||'').toUpperCase().replace(/[^A-Z]/g,'').slice(0,4);
   if(code.length!==4){ mpSetStatus('A room code is 4 letters — check the code and try again.'); return; }
@@ -4892,12 +4920,14 @@ function mpJoin(code, pref){
   if(MP.queueing && MP._queueCode!==code) mpLeaveQueue(true);
   mpHideQueueOffer();
   mpSetStatus('Connecting…');
-  mpConnect().then(function(){
+  var gen=++MP_JOIN_GEN;
+  mpWithTimeout(mpConnect(), 15000, 'sign-in').then(function(){
+    if(gen!==MP_JOIN_GEN) return;
     var ref=MP.db.ref('ginRummyRooms/'+code);
-    return ref.child('meta').once('value').then(function(snap){
+    return mpWithTimeout(ref.child('meta').once('value'), 12000, 'table lookup').then(function(snap){
       var meta=snap.val();
       if(!meta || meta.status==='closed') throw new Error('noroom');
-      return ref.child('queueHold').once('value').then(function(hsnap){
+      return mpWithTimeout(ref.child('queueHold').once('value'), 12000, 'table lookup').then(function(hsnap){
       var hold=hsnap.val();
       if(hold && hold.uid===MP.uid && hold.until>Date.now()){
         /* A seat at this table is being held for me from the queue —
@@ -4911,14 +4941,14 @@ function mpJoin(code, pref){
         mpClaimQueueSeat();
         return;
       }
-      return ref.child('players').once('value').then(function(psnap){
+      return mpWithTimeout(ref.child('players').once('value'), 12000, 'seat lookup').then(function(psnap){
         var players=psnap.val()||{};
         /* Replaced by the computer? The host's replacement record
            ends this phone's claim on the table for good: no rejoin
            and no fresh join request, whatever the saved session or
            a stale seat entry says — that is what stops a refresh
            from putting the person back over the AI. */
-        return mpFetchReplaced(ref).then(function(rep){
+        return mpWithTimeout(mpFetchReplaced(ref), 12000, 'seat lookup').then(function(rep){
         MP.replaced=rep||{};
         var iAmReplaced=false;
         Object.keys(MP.replaced).forEach(function(k){ var r=MP.replaced[k]; if(r && r.uid===MP.uid) iAmReplaced=true; });
@@ -4933,6 +4963,7 @@ function mpJoin(code, pref){
            game already in progress. */
         var mySeat=-1;
         Object.keys(players).forEach(function(k){ if(players[k] && players[k].uid===MP.uid) mySeat=parseInt(k,10); });
+        if(mySeat<0) mySeat=mpSeatByName(players, meta); /* dead-identity seat, same name */
         var rejoin = mySeat>=0;
         if(!rejoin && meta.status==='playing'){
           /* A game is already running at this table: don't turn the
@@ -4974,12 +5005,13 @@ function mpJoin(code, pref){
    them — was taken while they were choosing, they get the other open
    seat and a toast says so. */
 function mpJoinClaim(code, ref, meta, pref){
-  return ref.child('queueHold').once('value').then(function(hsnap){
+  return mpWithTimeout(ref.child('queueHold').once('value'), 12000, 'seat claim').then(function(hsnap){
     var hold=hsnap.val();
-  return ref.child('players').once('value').then(function(psnap){
+  return mpWithTimeout(ref.child('players').once('value'), 12000, 'seat claim').then(function(psnap){
     var players=psnap.val()||{};
     var mySeat=-1;
     Object.keys(players).forEach(function(k){ if(players[k] && players[k].uid===MP.uid) mySeat=parseInt(k,10); });
+    if(mySeat<0) mySeat=mpSeatByName(players, meta);
     var rejoin = mySeat>=0;
     var pick={ seat:-1, fellBack:false };
     if(!rejoin){
@@ -4990,7 +5022,7 @@ function mpJoinClaim(code, ref, meta, pref){
     }
     if(mySeat<0) throw new Error('full');
     var entry={}; entry[String(mySeat)]={ uid:MP.uid, name:mpMyName() };
-    return ref.child('players').update(entry).then(function(){
+    return mpWithTimeout(ref.child('players').update(entry), 12000, 'seat claim').then(function(){
           MP.active=true; MP.code=code; MP.mySeat=mySeat;
           MP.roomRef=ref; MP.meta=meta; MP.hostUid=meta.hostUid||null;
           MP.seats=players; MP.seats[String(mySeat)]=entry[String(mySeat)];
@@ -5070,7 +5102,7 @@ function mpRequestJoin(code, ref, meta, players, pref, hold){
   }
   if(pick.fellBack) toast('Your first-choice seat was just taken — you\'re asking for the other open seat.');
   var entry={}; entry[String(seat)]={ uid:MP.uid, name:mpMyName(), pref:pref||null };
-  ref.child('players').update(entry).then(function(){
+  mpWithTimeout(ref.child('players').update(entry), 12000, 'join request').then(function(){
     MP.code=code; MP.roomRef=ref; MP.meta=meta; MP.hostUid=meta.hostUid||null;
     MP.mySeat=seat; MP.isHost=false; MP.joinPending=true; MP._joinResolved=false;
     MP.seats=players; MP.seats[String(seat)]=entry[String(seat)];
@@ -6205,7 +6237,7 @@ function otAskJoin(code){
    play — and for as long as it runs, the table shows a red End
    voice chat button. Ending chat (the sheet) never ends voice. */
 var VC={ active:false, sid:null, stream:null, pcs:{}, people:{}, sigWatched:{}, _hb:null, _connRef:null, _connCb:null };
-var VC_BUILD='2026-12-14m';
+var VC_BUILD='2026-12-14n';
 var VC_EX={ joinTs:0, _playBlocked:false, _playRetryBound:false, _revives:{}, _pendingSig:{}, _heal:{}, _lastHeal:{} };
 function mpChatWatch(){
   if(MP._chatWatching || !MP.roomRef) return;
