@@ -6190,8 +6190,8 @@ function otAskJoin(code){
    play — and for as long as it runs, the table shows a red End
    voice chat button. Ending chat (the sheet) never ends voice. */
 var VC={ active:false, sid:null, stream:null, pcs:{}, people:{}, sigWatched:{}, _hb:null, _connRef:null, _connCb:null };
-var VC_BUILD='2026-12-14j';
-var VC_EX={ joinTs:0, _playBlocked:false, _playRetryBound:false, _revives:{}, _pendingSig:{}, _heal:{} };
+var VC_BUILD='2026-12-14k';
+var VC_EX={ joinTs:0, _playBlocked:false, _playRetryBound:false, _revives:{}, _pendingSig:{}, _heal:{}, _lastHeal:{} };
 function mpChatWatch(){
   if(MP._chatWatching || !MP.roomRef) return;
   MP._chatWatching=true;
@@ -6304,6 +6304,13 @@ function vcOnPeople(){
   Object.keys(VC.pcs).forEach(function(uid){
     var rec=VC.pcs[uid];
     if(!VC.people[uid]){ if(!rec.lostAt) rec.lostAt=Date.now(); }
+    else if(rec.sid && VC.people[uid].sid && rec.sid!==VC.people[uid].sid){
+      /* They rejoined with a new session: the old peer connection
+         points at a dead session and will sit in 'checking'
+         forever. Close it; the heal below re-offers to the
+         current session. */
+      vcClosePeer(uid);
+    }
     else rec.lostAt=0;
   });
   Object.keys(VC.people).forEach(function(uid){
@@ -6319,11 +6326,16 @@ function vcOnPeople(){
       VC_EX._pendingSig[uid]=[];
       pend.forEach(function(m){ vcOnSignal(uid,m); });
     }
-    if(!VC.pcs[uid] && MP.uid<uid && !VC_EX._heal[uid]){
+    if(!VC.pcs[uid] && !VC_EX._heal[uid]){
+      /* Either side heals. The old smaller-uid-only rule stranded
+         pairs where the smaller uid already had a (dead) peer and
+         the larger uid had none: nobody ever offered again.
+         Glare is sorted by the rollback in vcOnSignal. */
+      var wait=(MP.uid<uid)?4000:7000;
       VC_EX._heal[uid]=setTimeout(function(){
         delete VC_EX._heal[uid];
         if(VC.active && VC.people[uid] && !VC.pcs[uid]) vcCall(uid);
-      },4000);
+      },wait);
     }
   });
 }
@@ -6356,7 +6368,25 @@ function vcSweepPeers(){
       }
     } else if(st==='connected' || st==='completed'){
       rec.deadSince=0;
+    } else if((st==='checking' || st==='new') && !rec._inBytes){
+      /* Stuck gathering/checking with no audio for 30s: the offer
+         or answer was lost. Rebuild from scratch, either side. */
+      if(!rec.checkSince) rec.checkSince=now;
+      if(now-rec.checkSince>30000 && (VC_EX._revives[uid]||0)<6){
+        VC_EX._revives[uid]=(VC_EX._revives[uid]||0)+1;
+        vcClosePeer(uid);
+        if(VC.people[uid]) vcCall(uid);
+      }
     }
+  });
+  /* Present in voice but no peer at all on this phone (missed
+     offer): offer, throttled, regardless of uid order. */
+  Object.keys(VC.people||{}).forEach(function(uid){
+    if(uid===MP.uid || VC.pcs[uid]) return;
+    if(now-(VC_EX._lastHeal[uid]||0)<20000) return;
+    VC_EX._lastHeal[uid]=now;
+    vcWatchSignals(uid);
+    vcCall(uid);
   });
 }
 /* Write (or rewrite) this phone's voice presence, re-registering
@@ -6427,10 +6457,23 @@ function vcJoin(){
       vcShowIce();
     }, 15000);
     vcSyncUI();
-    /* I am the newest arrival: offer to everyone already in voice. */
-    Object.keys(VC.people||{}).forEach(function(uid){
-      if(uid!==MP.uid) vcCall(uid);
-    });
+    /* Re-read presence fresh before offering: VC.people can be
+       stale-empty after a leave/rejoin (vcLeave clears it and the
+       listener only refires on change), which left this phone
+       saying 'nobody else has joined' while the other phone saw
+       us and waited on an answer that never came. */
+    var offerAll=function(){
+      Object.keys(VC.people||{}).forEach(function(uid){
+        if(uid!==MP.uid){ vcWatchSignals(uid); vcCall(uid); }
+      });
+    };
+    try{
+      mpRef('voice').once('value').then(function(snap){
+        VC.people=snap.val()||{};
+        vcOnPeople();
+        offerAll();
+      }).catch(function(){ offerAll(); });
+    }catch(e){ offerAll(); }
     toast('You\'re in voice chat — it keeps going while you play 🎤');
   }).catch(function(){
     toast('Voice chat needs microphone permission — allow the mic and try again.');
@@ -6479,10 +6522,11 @@ function vcAddLocalTracks(pc){
    offers. Only the smaller uid restarts — the other side answers. */
 function vcMaybeRestartIce(uid, rec){
   var now=Date.now();
-  if(rec._lastRestart && now-rec._lastRestart<5000) return;
+  if(rec._lastRestart && now-rec._lastRestart<15000) return;
   var pc=rec.pc;
   if(!pc || pc.signalingState!=='stable') return;
   rec._lastRestart=now;
+  rec._candTypes={}; rec._candSeen={}; rec._iceErrs={};
   try{
     pc.createOffer({ iceRestart:true }).then(function(off){
       return pc.setLocalDescription(off);
@@ -6508,7 +6552,7 @@ function vcShowIce(){
     var errs=Object.keys(rec._iceErrs||{}).map(function(u){ return u+'='+rec._iceErrs[u]; }).join(' ');
     parts.push(name+': '+st+'/'+gather+noRelay+(rec._via?(' via '+rec._via):'')+(cands?(' ['+cands+']'):'')+(errs?(' ICE-err '+errs):'')+(rec._inBytes?(' in '+rec._inBytes+'B'):' in 0B'));
   });
-  el.textContent='Voice build '+VC_BUILD+' · relays: ExpressTURN'+(VC_ICE.cfUrls?('+Cloudflare×'+VC_ICE.cfUrls):(' only'+(VC_ICE.err?(' (backup: '+VC_ICE.err+')'):'')))+(parts.length?(' · Connection: '+parts.join(' · ')):'');
+  el.textContent='Voice build '+VC_BUILD+' · in voice: '+Object.keys(VC.people||{}).length+' · relays: ExpressTURN'+(VC_ICE.cfUrls?('+Cloudflare×'+VC_ICE.cfUrls):(' only'+(VC_ICE.err?(' (backup: '+VC_ICE.err+')'):'')))+(parts.length?(' · Connection: '+parts.join(' · ')):'');
   /* Which path is the audio on — the TURN relay or direct? Ask each
      peer connection for its selected candidate pair. This updates
      the line when the answer comes back. */
@@ -6641,7 +6685,7 @@ function vcPeer(uid){
      that block UDP). If no relay candidate gathers, the
      diagnostics line names the ICE error instead of guessing. */
   try{ pc=new RTCPeerConnection({ iceServers:vcIceServers(), iceCandidatePoolSize:4, bundlePolicy:'max-bundle', rtcpMuxPolicy:'require' }); }catch(e){ return null; }
-  var rec={ pc:pc, iceQ:[], remoteSet:false, audio:null, lostAt:0 };
+  var rec={ pc:pc, iceQ:[], remoteSet:false, audio:null, lostAt:0, sid:((VC.people||{})[uid]||{}).sid||null, checkSince:Date.now() };
   VC.pcs[uid]=rec;
   vcAddLocalTracks(pc);
   rec._candTypes={};
@@ -6663,7 +6707,11 @@ function vcPeer(uid){
   pc.onicecandidate=function(ev){
     if(ev.candidate){
       var ct=(ev.candidate.candidate.split(' ')[7]||'?');
-      rec._candTypes[ct]=(rec._candTypes[ct]||0)+1;
+      rec._candSeen=rec._candSeen||{};
+      if(!rec._candSeen[ev.candidate.candidate]){
+        rec._candSeen[ev.candidate.candidate]=1;
+        rec._candTypes[ct]=(rec._candTypes[ct]||0)+1;
+      }
       vcSignal(uid, { kind:'ice', cand:{ candidate:ev.candidate.candidate, sdpMid:ev.candidate.sdpMid, sdpMLineIndex:ev.candidate.sdpMLineIndex } });
     }
   };
@@ -6716,6 +6764,8 @@ function vcCall(uid){
      conflicting offer can corrupt the one already out and leave the
      pair connected-but-silent. */
   if(pc.signalingState!=='stable') return;
+  rec._candTypes={}; rec._candSeen={}; rec._iceErrs={}; rec.checkSince=Date.now();
+  if((VC.people||{})[uid]) rec.sid=VC.people[uid].sid;
   pc.createOffer().then(function(off){
     return pc.setLocalDescription(off);
   }).then(function(){
@@ -6747,7 +6797,14 @@ function vcOnSignal(fromUid, m){
     if(q.length<60) q.push(m);
     return;
   }
-  var rec=vcPeer(fromUid); if(!rec) return;
+  var rec=VC.pcs[fromUid];
+  if(rec && m.sid && rec.sid && m.sid!==rec.sid && m.kind==='offer'){
+    /* Offer from their NEW session: rebuild, don't answer on the
+       stale peer. */
+    vcClosePeer(fromUid); rec=null;
+  }
+  if(!rec) rec=vcPeer(fromUid);
+  if(!rec) return;
   var pc=rec.pc;
   if(m.kind==='offer' && m.sdp){
     if(pc.signalingState==='have-local-offer'){
@@ -6772,6 +6829,7 @@ function vcOnSignal(fromUid, m){
 }
 function vcAnswer(fromUid, rec, m){
   var pc=rec.pc;
+  rec._candTypes={}; rec._candSeen={}; rec._iceErrs={}; rec.checkSince=Date.now(); rec.sid=m.sid||rec.sid;
   pc.setRemoteDescription({ type:'offer', sdp:m.sdp }).then(function(){
     rec.remoteSet=true; vcFlushIce(rec);
     return pc.createAnswer();
