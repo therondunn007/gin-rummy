@@ -6205,7 +6205,7 @@ function otAskJoin(code){
    play — and for as long as it runs, the table shows a red End
    voice chat button. Ending chat (the sheet) never ends voice. */
 var VC={ active:false, sid:null, stream:null, pcs:{}, people:{}, sigWatched:{}, _hb:null, _connRef:null, _connCb:null };
-var VC_BUILD='2026-12-14l';
+var VC_BUILD='2026-12-14m';
 var VC_EX={ joinTs:0, _playBlocked:false, _playRetryBound:false, _revives:{}, _pendingSig:{}, _heal:{}, _lastHeal:{} };
 function mpChatWatch(){
   if(MP._chatWatching || !MP.roomRef) return;
@@ -6346,7 +6346,7 @@ function vcOnPeople(){
          pairs where the smaller uid already had a (dead) peer and
          the larger uid had none: nobody ever offered again.
          Glare is sorted by the rollback in vcOnSignal. */
-      var wait=(MP.uid<uid)?4000:7000;
+      var wait=(MP.uid>uid)?4000:12000;
       VC_EX._heal[uid]=setTimeout(function(){
         delete VC_EX._heal[uid];
         if(VC.active && VC.people[uid] && !VC.pcs[uid]) vcCall(uid);
@@ -6378,7 +6378,7 @@ function vcSweepPeers(){
         if(revives<3){
           VC_EX._revives[uid]=revives+1;
           vcClosePeer(uid);
-          if(MP.uid<uid) vcCall(uid);
+          if(MP.uid>uid) vcCall(uid);
         }
       }
     } else if(st==='connected' || st==='completed'){
@@ -6390,7 +6390,7 @@ function vcSweepPeers(){
       if(now-rec.checkSince>30000 && (VC_EX._revives[uid]||0)<6){
         VC_EX._revives[uid]=(VC_EX._revives[uid]||0)+1;
         vcClosePeer(uid);
-        if(VC.people[uid]) vcCall(uid);
+        if(VC.people[uid] && MP.uid>uid) vcCall(uid);
       }
     }
   });
@@ -6479,7 +6479,14 @@ function vcJoin(){
        us and waited on an answer that never came. */
     var offerAll=function(){
       Object.keys(VC.people||{}).forEach(function(uid){
-        if(uid!==MP.uid){ vcWatchSignals(uid); vcCall(uid); }
+        if(uid===MP.uid) return;
+        vcWatchSignals(uid);
+        /* One offerer per pair (larger uid = impolite, offers;
+           smaller = polite, answers). Both offering at once caused
+           glare: rollback races left both phones in have-local-offer
+           with ICE stuck 'new/gathering' and 0 bytes. The polite
+           side still heals via vcOnPeople if no offer arrives. */
+        if(MP.uid>uid) vcCall(uid);
       });
     };
     try{
@@ -6536,6 +6543,7 @@ function vcAddLocalTracks(pc){
    every 5 seconds per peer, so a flapping connection does not spam
    offers. Only the smaller uid restarts — the other side answers. */
 function vcMaybeRestartIce(uid, rec){
+  if(MP.uid<uid) return; /* impolite side restarts; polite answers */
   var now=Date.now();
   if(rec._lastRestart && now-rec._lastRestart<15000) return;
   var pc=rec.pc;
@@ -6559,13 +6567,15 @@ function vcShowIce(){
   Object.keys(VC.pcs).forEach(function(uid){
     var rec=VC.pcs[uid];
     var name=cleanName((VC.people[uid]||{}).name||'')||'Player';
-    var st='?';
+    var st='?'; var pc=rec.pc;
     try{ st=rec.pc.iceConnectionState||'?'; }catch(e){}
     var cands=Object.keys(rec._candTypes||{}).map(function(k){ return k+'×'+rec._candTypes[k]; }).join(',');
     var gather=''; try{ gather=rec.pc.iceGatheringState||''; }catch(e){}
     var noRelay=(gather==='complete' && !(rec._candTypes&&rec._candTypes.relay))?' NO-RELAY':'';
     var errs=Object.keys(rec._iceErrs||{}).map(function(u){ return u+'='+rec._iceErrs[u]; }).join(' ');
-    parts.push(name+': '+st+'/'+gather+noRelay+(rec._via?(' via '+rec._via):'')+(cands?(' ['+cands+']'):'')+(errs?(' ICE-err '+errs):'')+(rec._inBytes?(' in '+rec._inBytes+'B'):' in 0B'));
+    var sg=rec._sig||{sent:0,recv:0,applied:0,last:'',err:''};
+    var sigState='?'; try{ sigState=pc.signalingState||'?'; }catch(e){}
+    parts.push(name+': '+st+'/'+gather+noRelay+' sig:'+sigState+' remoteDesc:'+(rec.remoteSet?'yes':'no')+' sigRecv:'+sg.recv+' applied:'+sg.applied+' sent:'+sg.sent+(sg.last?(' last:'+sg.last):'')+(sg.err?(' sigErr:'+sg.err):'')+(rec._via?(' via '+rec._via):'')+(cands?(' ['+cands+']'):'')+(errs?(' ICE-err '+errs):'')+(rec._inBytes?(' in '+rec._inBytes+'B'):' in 0B'));
   });
   el.textContent='Voice build '+VC_BUILD+' · in voice: '+Object.keys(VC.people||{}).length+' · relays: ExpressTURN'+(VC_ICE.cfUrls?('+Cloudflare×'+VC_ICE.cfUrls):(' only'+(VC_ICE.err?(' (backup: '+VC_ICE.err+')'):'')))+(parts.length?(' · Connection: '+parts.join(' · ')):'');
   /* Which path is the audio on — the TURN relay or direct? Ask each
@@ -6700,7 +6710,7 @@ function vcPeer(uid){
      that block UDP). If no relay candidate gathers, the
      diagnostics line names the ICE error instead of guessing. */
   try{ pc=new RTCPeerConnection({ iceServers:vcIceServers(), iceCandidatePoolSize:4, bundlePolicy:'max-bundle', rtcpMuxPolicy:'require' }); }catch(e){ return null; }
-  var rec={ pc:pc, iceQ:[], remoteSet:false, audio:null, lostAt:0, sid:((VC.people||{})[uid]||{}).sid||null, checkSince:Date.now() };
+  var rec={ pc:pc, iceQ:[], remoteSet:false, audio:null, lostAt:0, sid:((VC.people||{})[uid]||{}).sid||null, checkSince:Date.now(), _sig:{sent:0,recv:0,applied:0,last:'',err:''} };
   VC.pcs[uid]=rec;
   vcAddLocalTracks(pc);
   rec._candTypes={};
@@ -6714,7 +6724,7 @@ function vcPeer(uid){
   };
   pc.onicegatheringstatechange=function(){ vcShowIce(); };
   pc.onnegotiationneeded=function(){
-    if(pc.signalingState==='stable' && !rec._negotiating){
+    if(MP.uid>uid && pc.signalingState==='stable' && !rec._negotiating){
       rec._negotiating=true;
       setTimeout(function(){ rec._negotiating=false; if(VC.active && VC.pcs[uid]===rec) vcCall(uid); },300);
     }
@@ -6770,7 +6780,14 @@ function vcSignal(toUid, msg){
   if(!MP.roomRef || !VC.sid) return;
   msg.sid=VC.sid;
   msg.ts=Date.now();
-  try{ mpRef('voiceSig/'+toUid+'/'+MP.uid).push(msg); }catch(e){}
+  var rec=VC.pcs[toUid];
+  if(rec && rec._sig) rec._sig.sent++;
+  try{
+    var pr=mpRef('voiceSig/'+toUid+'/'+MP.uid).push(msg);
+    if(pr && pr.catch) pr.catch(function(err){
+      if(rec && rec._sig){ rec._sig.err='write-'+((err&&err.code)||'denied'); vcShowIce(); }
+    });
+  }catch(e){ if(rec && rec._sig) rec._sig.err='write-exception'; }
 }
 function vcCall(uid){
   var rec=vcPeer(uid); if(!rec) return;
@@ -6778,26 +6795,47 @@ function vcCall(uid){
   /* Never offer while a negotiation is already in flight — a second,
      conflicting offer can corrupt the one already out and leave the
      pair connected-but-silent. */
-  if(pc.signalingState!=='stable') return;
+  if(pc.signalingState!=='stable' || rec._offering) return;
+  rec._offering=true;
   rec._candTypes={}; rec._candSeen={}; rec._iceErrs={}; rec.checkSince=Date.now();
   if((VC.people||{})[uid]) rec.sid=VC.people[uid].sid;
   pc.createOffer().then(function(off){
     return pc.setLocalDescription(off);
   }).then(function(){
+    rec._offering=false;
     vcSignal(uid, { kind:'offer', sdp:pc.localDescription.sdp });
-  }).catch(function(){});
+    vcShowIce();
+  }).catch(function(e){
+    rec._offering=false;
+    if(rec._sig) rec._sig.err='offer-'+((e&&e.name)||'failed');
+    vcShowIce();
+  });
 }
 function vcWatchSignals(fromUid){
   if(VC.sigWatched[fromUid] || !MP.roomRef) return;
   VC.sigWatched[fromUid]=true;
   var ref=mpRef('voiceSig/'+MP.uid+'/'+fromUid);
-  var cb=function(snap){ var m=snap.val(); if(m) vcOnSignal(fromUid, m); };
+  var cb=function(snap){
+    var m=snap.val(); if(!m) return;
+    VC_EX._sigSeen=VC_EX._sigSeen||{};
+    var key=fromUid+'/'+snap.key;
+    if(VC_EX._sigSeen[key]) return;
+    VC_EX._sigSeen[key]=1;
+    vcOnSignal(fromUid, m);
+  };
   ref.on('child_added', cb, function(err){
     if(window.console) console.warn('Gin Rummy: voice signals from a tablemate could not be read ('+((err && err.code)||'permission denied')+').');
   });
   MP.listeners.push({ ref:ref, evt:'child_added', cb:cb });
 }
 function vcOnSignal(fromUid, m){
+  if(!VC.active || !m) return;
+  VC_EX._sigChain=VC_EX._sigChain||{};
+  VC_EX._sigChain[fromUid]=(VC_EX._sigChain[fromUid]||Promise.resolve())
+    .then(function(){ vcHandleSignal(fromUid,m); })
+    .catch(function(){});
+}
+function vcHandleSignal(fromUid, m){
   if(!VC.active || !m) return;
   /* Session-id filter only — never compare sender timestamps to this
      phone's clock; a skewed clock silently dropped every signal.
@@ -6821,12 +6859,17 @@ function vcOnSignal(fromUid, m){
   if(!rec) rec=vcPeer(fromUid);
   if(!rec) return;
   var pc=rec.pc;
+  if(rec._sig){ rec._sig.recv++; rec._sig.last=m.kind||'?'; }
   if(m.kind==='offer' && m.sdp){
     if(pc.signalingState==='have-local-offer'){
       /* Both phones offered at once (joined in the same moment): the
          smaller uid backs down and answers; the other ignores this. */
       if(MP.uid>fromUid) return;
-      pc.setLocalDescription({ type:'rollback' }).catch(function(){}).then(function(){ vcAnswer(fromUid, rec, m); });
+      pc.setLocalDescription({ type:'rollback' }).then(function(){ vcAnswer(fromUid, rec, m); }).catch(function(){
+        vcClosePeer(fromUid);
+        var fresh=vcPeer(fromUid);
+        if(fresh) vcAnswer(fromUid, fresh, m);
+      });
       return;
     }
     if(pc.signalingState!=='stable') return;
@@ -6834,11 +6877,11 @@ function vcOnSignal(fromUid, m){
   } else if(m.kind==='answer' && m.sdp){
     if(pc.signalingState==='have-local-offer'){
       pc.setRemoteDescription({ type:'answer', sdp:m.sdp }).then(function(){
-        rec.remoteSet=true; vcFlushIce(rec);
-      }).catch(function(){});
+        rec.remoteSet=true; if(rec._sig) rec._sig.applied++; vcFlushIce(rec); vcShowIce();
+      }).catch(function(e){ if(rec._sig) rec._sig.err='answer-'+((e&&e.name)||'failed'); vcShowIce(); });
     }
   } else if(m.kind==='ice' && m.cand){
-    if(rec.remoteSet) pc.addIceCandidate(m.cand).catch(function(){});
+    if(rec.remoteSet) vcApplyIce(rec, m.cand);
     else rec.iceQ.push({ c:m.cand, ts:Date.now() });
   }
 }
@@ -6846,21 +6889,27 @@ function vcAnswer(fromUid, rec, m){
   var pc=rec.pc;
   rec._candTypes={}; rec._candSeen={}; rec._iceErrs={}; rec.checkSince=Date.now(); rec.sid=m.sid||rec.sid;
   pc.setRemoteDescription({ type:'offer', sdp:m.sdp }).then(function(){
-    rec.remoteSet=true; vcFlushIce(rec);
+    rec.remoteSet=true; if(rec._sig) rec._sig.applied++; vcFlushIce(rec);
     return pc.createAnswer();
   }).then(function(ans){
     return pc.setLocalDescription(ans);
   }).then(function(){
     vcSignal(fromUid, { kind:'answer', sdp:pc.localDescription.sdp });
-  }).catch(function(){});
+    vcShowIce();
+  }).catch(function(e){ if(rec._sig) rec._sig.err='offer-'+((e&&e.name)||'failed'); vcShowIce(); });
+}
+function vcApplyIce(rec, cand){
+  try{
+    var pr=rec.pc.addIceCandidate(cand);
+    if(pr && pr.then) pr.then(function(){ if(rec._sig) rec._sig.applied++; })
+      .catch(function(e){ if(rec._sig) rec._sig.err='ice-'+((e&&e.name)||'failed'); });
+  }catch(e){ if(rec._sig) rec._sig.err='ice-exception'; }
 }
 function vcFlushIce(rec){
   var q=rec.iceQ.splice(0);
-  var now=Date.now();
   q.forEach(function(e){
     var c=(e && e.c) ? e.c : e;
-    if(e && e.ts && now-e.ts>30000) return;
-    rec.pc.addIceCandidate(c).catch(function(){});
+    vcApplyIce(rec, c);
   });
 }
 function vcClosePeer(uid){
