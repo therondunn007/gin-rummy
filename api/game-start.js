@@ -134,9 +134,11 @@ module.exports = async (req, res) => {
     if (!byToken.size) return res.status(200).json({ sent: 0, failed: 0, reason: 'no tokens for other players' });
 
     const out = await sendAndPrune(db, byToken, {
-      notification: { title: name + ' started the game', body: 'Tap to jump in.' },
-      data: { room: code, url: url, type: 'start', hostName: name, tag: 'gin-rummy-game-start' },
-      webpush: { fcm_options: { link: url } },
+      // Data-only on purpose: a notification payload is auto-displayed by
+      // FCM in the background AND shown again by firebase-messaging-sw.js,
+      // which buzzed players twice for one event. Title/body ride in data;
+      // the service worker shows the single notification.
+      data: { title: name + ' started the game', body: 'Tap to jump in.', room: code, url: url, type: 'start', hostName: name, tag: 'gin-rummy-game-start' },
     }, 'game-start');
     return res.status(200).json(out);
   } catch (e) {
