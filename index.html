@@ -4552,7 +4552,7 @@ function pushInitMessaging(){
        toast instead of a system pop-up. */
     pushMessaging.onMessage(function(payload){
       var data=(payload && payload.data)||{};
-      var note=(payload && payload.notification)||{};
+      var note=(payload && (payload.notification || payload.data))||{}; /* data-only pushes carry title/body in data */
       if(data.type==='nudge'){
         /* A nudge push that arrives while the app is open shows the
            same "Your turn" banner + chime as an in-game nudge (the
@@ -6237,7 +6237,7 @@ function otAskJoin(code){
    play — and for as long as it runs, the table shows a red End
    voice chat button. Ending chat (the sheet) never ends voice. */
 var VC={ active:false, sid:null, stream:null, pcs:{}, people:{}, sigWatched:{}, _hb:null, _connRef:null, _connCb:null };
-var VC_BUILD='2026-12-14n';
+var VC_BUILD='2026-12-15a';
 var VC_EX={ joinTs:0, _playBlocked:false, _playRetryBound:false, _revives:{}, _pendingSig:{}, _heal:{}, _lastHeal:{} };
 function mpChatWatch(){
   if(MP._chatWatching || !MP.roomRef) return;
@@ -6374,14 +6374,16 @@ function vcOnPeople(){
       pend.forEach(function(m){ vcOnSignal(uid,m); });
     }
     if(!VC.pcs[uid] && !VC_EX._heal[uid]){
-      /* Either side heals. The old smaller-uid-only rule stranded
-         pairs where the smaller uid already had a (dead) peer and
-         the larger uid had none: nobody ever offered again.
-         Glare is sorted by the rollback in vcOnSignal. */
+      /* ONE offerer per pair, always: larger uid (impolite) offers,
+         smaller (polite) NEVER offers — it asks the impolite side
+         to (re)offer via a restart-req signal. Polite heal offers
+         (14k-14n) collided with impolite restarts: both phones sat
+         in have-local-offer, remoteDesc:no, sigRecv:0 — glare. */
       var wait=(MP.uid>uid)?4000:12000;
       VC_EX._heal[uid]=setTimeout(function(){
         delete VC_EX._heal[uid];
-        if(VC.active && VC.people[uid] && !VC.pcs[uid]) vcCall(uid);
+        if(!VC.active || !VC.people[uid] || VC.pcs[uid]) return;
+        if(MP.uid>uid) vcCall(uid); else vcRequestRestart(uid);
       },wait);
     }
   });
@@ -6410,11 +6412,11 @@ function vcSweepPeers(){
         if(revives<3){
           VC_EX._revives[uid]=revives+1;
           vcClosePeer(uid);
-          if(MP.uid>uid) vcCall(uid);
+          if(MP.uid>uid) vcCall(uid); else vcRequestRestart(uid);
         }
       }
     } else if(st==='connected' || st==='completed'){
-      rec.deadSince=0;
+      rec.deadSince=0; rec._restartCount=0;
     } else if((st==='checking' || st==='new') && !rec._inBytes){
       /* Stuck gathering/checking with no audio for 30s: the offer
          or answer was lost. Rebuild from scratch, either side. */
@@ -6422,18 +6424,18 @@ function vcSweepPeers(){
       if(now-rec.checkSince>30000 && (VC_EX._revives[uid]||0)<6){
         VC_EX._revives[uid]=(VC_EX._revives[uid]||0)+1;
         vcClosePeer(uid);
-        if(VC.people[uid] && MP.uid>uid) vcCall(uid);
+        if(VC.people[uid]){ if(MP.uid>uid) vcCall(uid); else vcRequestRestart(uid); }
       }
     }
   });
   /* Present in voice but no peer at all on this phone (missed
-     offer): offer, throttled, regardless of uid order. */
+     offer): impolite offers, polite requests — throttled either way. */
   Object.keys(VC.people||{}).forEach(function(uid){
     if(uid===MP.uid || VC.pcs[uid]) return;
     if(now-(VC_EX._lastHeal[uid]||0)<20000) return;
     VC_EX._lastHeal[uid]=now;
     vcWatchSignals(uid);
-    vcCall(uid);
+    if(MP.uid>uid) vcCall(uid); else vcRequestRestart(uid);
   });
 }
 /* Write (or rewrite) this phone's voice presence, re-registering
@@ -6574,13 +6576,44 @@ function vcAddLocalTracks(pc){
 /* Ask for fresh ICE candidates when a peer's path drops, at most once
    every 5 seconds per peer, so a flapping connection does not spam
    offers. Only the smaller uid restarts — the other side answers. */
-function vcMaybeRestartIce(uid, rec){
-  if(MP.uid<uid) return; /* impolite side restarts; polite answers */
+/* Polite side's only heal move: ask the impolite side to (re)offer.
+   Throttled per peer so a dead path does not spam signals. */
+function vcRequestRestart(uid){
+  if(MP.uid>uid){ var r=VC.pcs[uid]; if(r) vcMaybeRestartIce(uid,r,true); else vcCall(uid); return; }
+  var rec=vcPeer(uid); if(!rec) return;
   var now=Date.now();
-  if(rec._lastRestart && now-rec._lastRestart<15000) return;
+  if(rec._lastReq && now-rec._lastReq<15000) return;
+  rec._lastReq=now;
+  vcSignal(uid, { kind:'restart-req' });
+}
+function vcMaybeRestartIce(uid, rec, force){
+  if(MP.uid<uid){ vcRequestRestart(uid); return; } /* impolite restarts; polite only requests */
+  var now=Date.now();
   var pc=rec.pc;
   if(!pc || pc.signalingState!=='stable') return;
+  /* 'disconnected' is often a 2-5s cell handover that heals itself;
+     restarting instantly (14n) tore down a call that had just
+     connected and glared with the other side. Grace 15s continuous
+     disconnected before restarting; 'failed' restarts at once. */
+  var st=''; try{ st=pc.iceConnectionState||''; }catch(e){}
+  if(st==='disconnected' && !force){
+    if(!rec.deadSince) rec.deadSince=now;
+    if(now-rec.deadSince<15000){
+      if(!rec._graceTimer){
+        rec._graceTimer=setTimeout(function(){
+          rec._graceTimer=null;
+          if(VC.active && VC.pcs[uid]===rec) vcMaybeRestartIce(uid, rec);
+        }, 15500-(now-rec.deadSince));
+      }
+      return;
+    }
+  }
+  /* Backoff: 15s, 30s, 60s cap between restarts (reset on connect),
+     so a flapping path cannot offer-storm the pair. */
+  var backoff=Math.min(60000, 15000*Math.pow(2, rec._restartCount||0));
+  if(rec._lastRestart && now-rec._lastRestart<backoff) return;
   rec._lastRestart=now;
+  rec._restartCount=(rec._restartCount||0)+1;
   rec._candTypes={}; rec._candSeen={}; rec._iceErrs={};
   try{
     pc.createOffer({ iceRestart:true }).then(function(off){
@@ -6607,7 +6640,7 @@ function vcShowIce(){
     var errs=Object.keys(rec._iceErrs||{}).map(function(u){ return u+'='+rec._iceErrs[u]; }).join(' ');
     var sg=rec._sig||{sent:0,recv:0,applied:0,last:'',err:''};
     var sigState='?'; try{ sigState=pc.signalingState||'?'; }catch(e){}
-    parts.push(name+': '+st+'/'+gather+noRelay+' sig:'+sigState+' remoteDesc:'+(rec.remoteSet?'yes':'no')+' sigRecv:'+sg.recv+' applied:'+sg.applied+' sent:'+sg.sent+(sg.last?(' last:'+sg.last):'')+(sg.err?(' sigErr:'+sg.err):'')+(rec._via?(' via '+rec._via):'')+(cands?(' ['+cands+']'):'')+(errs?(' ICE-err '+errs):'')+(rec._inBytes?(' in '+rec._inBytes+'B'):' in 0B'));
+    parts.push(name+': '+st+'/'+gather+noRelay+' sig:'+sigState+' remoteDesc:'+(rec.remoteSet?'yes':'no')+' sigRecv:'+sg.recv+' applied:'+sg.applied+' sent:'+sg.sent+' writeFail:'+(sg.writeFail||0)+' '+(MP.uid>uid?'impolite':'polite')+(sg.last?(' last:'+sg.last):'')+(sg.err?(' sigErr:'+sg.err):'')+(rec._via?(' via '+rec._via):'')+(cands?(' ['+cands+']'):'')+(errs?(' ICE-err '+errs):'')+(rec._inBytes?(' in '+rec._inBytes+'B'):' in 0B'));
   });
   el.textContent='Voice build '+VC_BUILD+' · in voice: '+Object.keys(VC.people||{}).length+' · relays: ExpressTURN'+(VC_ICE.cfUrls?('+Cloudflare×'+VC_ICE.cfUrls):(' only'+(VC_ICE.err?(' (backup: '+VC_ICE.err+')'):'')))+(parts.length?(' · Connection: '+parts.join(' · ')):'');
   /* Which path is the audio on — the TURN relay or direct? Ask each
@@ -6765,10 +6798,9 @@ function vcPeer(uid){
     if(ev.candidate){
       var ct=(ev.candidate.candidate.split(' ')[7]||'?');
       rec._candSeen=rec._candSeen||{};
-      if(!rec._candSeen[ev.candidate.candidate]){
-        rec._candSeen[ev.candidate.candidate]=1;
-        rec._candTypes[ct]=(rec._candTypes[ct]||0)+1;
-      }
+      if(rec._candSeen[ev.candidate.candidate]) return; /* already sent this candidate */
+      rec._candSeen[ev.candidate.candidate]=1;
+      rec._candTypes[ct]=(rec._candTypes[ct]||0)+1;
       vcSignal(uid, { kind:'ice', cand:{ candidate:ev.candidate.candidate, sdpMid:ev.candidate.sdpMid, sdpMLineIndex:ev.candidate.sdpMLineIndex } });
     }
   };
@@ -6799,7 +6831,7 @@ function vcPeer(uid){
          at once. */
       vcMaybeRestartIce(uid, rec);
     } else if(st==='connected' || st==='completed'){
-      rec.deadSince=0;
+      rec.deadSince=0; rec._restartCount=0;
     }
   };
   pc.onconnectionstatechange=function(){
@@ -6817,11 +6849,12 @@ function vcSignal(toUid, msg){
   try{
     var pr=mpRef('voiceSig/'+toUid+'/'+MP.uid).push(msg);
     if(pr && pr.catch) pr.catch(function(err){
-      if(rec && rec._sig){ rec._sig.err='write-'+((err&&err.code)||'denied'); vcShowIce(); }
+      if(rec && rec._sig){ rec._sig.writeFail=(rec._sig.writeFail||0)+1; rec._sig.err='write-'+((err&&err.code)||'denied'); vcShowIce(); }
     });
-  }catch(e){ if(rec && rec._sig) rec._sig.err='write-exception'; }
+  }catch(e){ if(rec && rec._sig){ rec._sig.writeFail=(rec._sig.writeFail||0)+1; rec._sig.err='write-exception'; } }
 }
 function vcCall(uid){
+  if(MP.uid<uid){ vcRequestRestart(uid); return; } /* polite NEVER offers */
   var rec=vcPeer(uid); if(!rec) return;
   var pc=rec.pc;
   /* Never offer while a negotiation is already in flight — a second,
@@ -6892,6 +6925,14 @@ function vcHandleSignal(fromUid, m){
   if(!rec) return;
   var pc=rec.pc;
   if(rec._sig){ rec._sig.recv++; rec._sig.last=m.kind||'?'; }
+  if(m.kind==='restart-req'){
+    /* Polite side has no/dead peer and asks us (impolite) to offer.
+       Renegotiate even if our side looks connected — theirs is not. */
+    if(MP.uid>fromUid){
+      if(pc.signalingState==='stable') vcMaybeRestartIce(fromUid, rec, true);
+    }
+    return;
+  }
   if(m.kind==='offer' && m.sdp){
     if(pc.signalingState==='have-local-offer'){
       /* Both phones offered at once (joined in the same moment): the
