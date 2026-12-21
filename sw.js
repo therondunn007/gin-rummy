@@ -23,7 +23,7 @@ try{
   }
 }catch(e){}
 
-/* ===== push-open-app-2026-12-21: notification tap opens the installed
+/* ===== push-open-app-v2-2026-12-21: notification tap opens the installed
    app when there is one, browser only as fallback =====
    The page reports (postMessage) whether it is running standalone
    (installed app) or in a browser tab; we remember standalone client
@@ -64,6 +64,22 @@ self.addEventListener('notificationclick',function(event){
   try{url=new URL(raw,self.location.origin);
       if(url.origin!==self.location.origin)url=new URL('/',self.location.origin);}
   catch(e){url=new URL('/',self.location.origin);}
+  /* push-open-app-v2-2026-12-21: ask every open window whether it is the
+     installed app (standalone) right now -- remembered client ids go
+     stale on navigation/reload and made taps focus a browser tab. */
+  function pingStandalone(client){
+    return new Promise(function(res){
+      var done=false;
+      var timer=setTimeout(function(){if(!done){done=true;res(false);}},400);
+      try{
+        var ch=new MessageChannel();
+        ch.port1.onmessage=function(e){
+          if(done)return;done=true;clearTimeout(timer);
+          res(!!(e.data&&e.data.standalone));};
+        client.postMessage({type:'push-routing-ping'},[ch.port2]);
+      }catch(e){if(!done){done=true;clearTimeout(timer);res(false);}}
+    });
+  }
   event.waitUntil((async function(){
     var state=null;
     try{state=await __routingGet();}catch(e){}
@@ -72,6 +88,10 @@ self.addEventListener('notificationclick',function(event){
     var ids=(state&&state.standaloneIds)||{};
     var appClient=null;
     for(var i=0;i<list.length;i++){if(ids[list[i].id]){appClient=list[i];break;}}
+    if(!appClient&&list.length){
+      var answers=await Promise.all(list.map(pingStandalone));
+      for(var j=0;j<list.length;j++){if(answers[j]){appClient=list[j];break;}}
+    }
     if(appClient){
       try{await appClient.navigate(url.href);}catch(e){}
       try{return await appClient.focus();}catch(e){return;}

@@ -8220,16 +8220,73 @@ $('frSearchInput').addEventListener('input', function(){
    getToken instead of its separate push-scope worker, and unsubscribes
    the old push-scope subscription so a phone never buzzes twice. */
 (function(){
-  window.PUSH_BUILD='2026-12-21-push-app';
+  window.PUSH_BUILD='2026-12-21-push-app-v2';
   function standalone(){try{return window.matchMedia('(display-mode: standalone)').matches||
     window.matchMedia('(display-mode: fullscreen)').matches||navigator.standalone===true;}
     catch(e){return false;}}
+  /* push-open-app-v2-2026-12-21: write "app known" straight into the
+     shared IndexedDB from the page. v1 only postMessaged the worker,
+     which was lost when the first open after an update still ran the
+     old worker -- so taps fell back to a browser tab. */
+  function markAppKnown(){
+    try{
+      var rq=indexedDB.open('push-routing-v1',1);
+      rq.onupgradeneeded=function(){rq.result.createObjectStore('kv');};
+      rq.onsuccess=function(){
+        var db=rq.result;
+        var get=db.transaction('kv').objectStore('kv').get('state');
+        get.onsuccess=function(){
+          var state=get.result||{appKnownAt:0,standaloneIds:{}};
+          state.appKnownAt=Date.now();
+          db.transaction('kv','readwrite').objectStore('kv').put(state,'state');
+        };
+      };
+    }catch(e){}
+  }
   function report(){
+    if(standalone())markAppKnown();
+    else if(navigator.getInstalledRelatedApps){
+      /* Chrome tab: if the installed app exists on this phone, remember
+         it so a tap tries the app window before focusing this tab. */
+      navigator.getInstalledRelatedApps().then(function(apps){
+        if(apps&&apps.length)markAppKnown();
+      }).catch(function(){});
+    }
     if(!('serviceWorker' in navigator)||location.protocol!=='https:')return;
     navigator.serviceWorker.ready.then(function(reg){
       var w=reg.active||navigator.serviceWorker.controller;
       if(w)w.postMessage({type:'push-routing-client',standalone:standalone()});
     }).catch(function(){});
+  }
+  /* Answer the worker's tap-time ping: am I the installed app window? */
+  if('serviceWorker' in navigator&&navigator.serviceWorker.addEventListener)
+    navigator.serviceWorker.addEventListener('message',function(e){
+      if(e.data&&e.data.type==='push-routing-ping'&&e.ports&&e.ports[0]){
+        try{e.ports[0].postMessage({standalone:standalone()});}catch(err){}
+      }
+    });
+  /* Notifications granted in a plain browser tab can only ever open
+     that browser (a Firefox subscription cannot open the Chrome app).
+     Say so once, dismissibly, instead of looking broken. */
+  function browserPushWarning(){
+    try{
+      if(standalone()||!('Notification' in window))return;
+      if(Notification.permission!=='granted')return;
+      if(localStorage.getItem('pushBrowserWarnDismissed'))return;
+      var bar=document.createElement('div');
+      bar.setAttribute('style','position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;'+
+        'background:#111827;color:#fff;border-radius:12px;padding:12px 14px;'+
+        'font:15px/1.45 system-ui,sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.4)');
+      bar.innerHTML='\uD83D\uDD14 Notifications are on in this <b>browser</b>, so taps open '+
+        'the browser. For taps to open the <b>installed app</b>, turn notifications on '+
+        'inside the app and off here. '+
+        '<button style="margin-left:8px;padding:6px 12px;border:0;border-radius:8px;'+
+        'background:#22c55e;color:#fff;font-weight:700">Got it</button>';
+      bar.querySelector('button').onclick=function(){
+        try{localStorage.setItem('pushBrowserWarnDismissed','1');}catch(e){}
+        bar.remove();};
+      document.body.appendChild(bar);
+    }catch(e){}
   }
   function appReg(){
     if(!('serviceWorker' in navigator)||location.protocol!=='https:')
@@ -8263,8 +8320,13 @@ $('frSearchInput').addEventListener('input', function(){
     jobs.push(dropOldPushScope());
     return Promise.all(jobs);
   };
-  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',report);
-  else report();
+  function reportAll(){report();browserPushWarning();}
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',reportAll);
+  else reportAll();
+  /* Retry: first open after an update may still run the old worker. */
+  setTimeout(report,1000);setTimeout(report,3000);
+  window.addEventListener('pageshow',report);
+  window.addEventListener('focus',report);
   document.addEventListener('visibilitychange',function(){if(!document.hidden)report();});
   if('serviceWorker' in navigator&&navigator.serviceWorker.addEventListener)
     navigator.serviceWorker.addEventListener('controllerchange',report);
