@@ -4572,7 +4572,7 @@ function pushInitMessaging(){
     });
     if(typeof pushMessaging.onTokenRefresh==='function'){
       pushMessaging.onTokenRefresh(function(){
-        pushMessaging.getToken({ vapidKey:PUSH_VAPID_KEY }).then(function(t){
+        pushAppGetToken(pushMessaging).then(function(t){
           if(t) pushSaveToken(t);
         }).catch(function(){});
       });
@@ -4613,7 +4613,7 @@ function pushEnable(){
       /* No serviceWorkerRegistration on purpose: the SDK registers
          /firebase-messaging-sw.js under its own push scope. Passing
          the app worker (scope '/') would break closed-app push. */
-      return msg.getToken({ vapidKey:PUSH_VAPID_KEY }).then(function(token){
+      return pushAppGetToken(msg).then(function(token){
         if(!token) return false;
         return pushSaveToken(token);
       });
@@ -4637,7 +4637,7 @@ function pushDisable(){
   try{ localStorage.removeItem(PUSH_TOKEN_KEY); }catch(e){}
   pushSyncMenuHint();
   if(pushMessaging && typeof pushMessaging.deleteToken==='function'){
-    jobs.push(pushMessaging.deleteToken().catch(function(){}));
+    jobs.push(pushAppDeleteToken(pushMessaging).catch(function(){}));
   }
   return Promise.all(jobs).then(function(){ pushSyncMenuHint(); });
 }
@@ -6237,7 +6237,7 @@ function otAskJoin(code){
    play — and for as long as it runs, the table shows a red End
    voice chat button. Ending chat (the sheet) never ends voice. */
 var VC={ active:false, sid:null, stream:null, pcs:{}, people:{}, sigWatched:{}, _hb:null, _connRef:null, _connCb:null };
-var VC_BUILD='2026-12-15a';
+var VC_BUILD='2026-12-20a';
 var VC_EX={ joinTs:0, _playBlocked:false, _playRetryBound:false, _revives:{}, _pendingSig:{}, _heal:{}, _lastHeal:{} };
 function mpChatWatch(){
   if(MP._chatWatching || !MP.roomRef) return;
@@ -6642,7 +6642,7 @@ function vcShowIce(){
     var sigState='?'; try{ sigState=pc.signalingState||'?'; }catch(e){}
     parts.push(name+': '+st+'/'+gather+noRelay+' sig:'+sigState+' remoteDesc:'+(rec.remoteSet?'yes':'no')+' sigRecv:'+sg.recv+' applied:'+sg.applied+' sent:'+sg.sent+' writeFail:'+(sg.writeFail||0)+' '+(MP.uid>uid?'impolite':'polite')+(sg.last?(' last:'+sg.last):'')+(sg.err?(' sigErr:'+sg.err):'')+(rec._via?(' via '+rec._via):'')+(cands?(' ['+cands+']'):'')+(errs?(' ICE-err '+errs):'')+(rec._inBytes?(' in '+rec._inBytes+'B'):' in 0B'));
   });
-  el.textContent='Voice build '+VC_BUILD+' · in voice: '+Object.keys(VC.people||{}).length+' · relays: ExpressTURN'+(VC_ICE.cfUrls?('+Cloudflare×'+VC_ICE.cfUrls):(' only'+(VC_ICE.err?(' (backup: '+VC_ICE.err+')'):'')))+(parts.length?(' · Connection: '+parts.join(' · ')):'');
+  el.textContent='Voice build '+VC_BUILD+' · in voice: '+Object.keys(VC.people||{}).length+' · relays: '+(VC_ICE.cfUrls?('Cloudflare×'+VC_ICE.cfUrls):('STUN only'+(VC_ICE.err?(' (relay: '+VC_ICE.err+')'):'')))+(parts.length?(' · Connection: '+parts.join(' · ')):'');
   /* Which path is the audio on — the TURN relay or direct? Ask each
      peer connection for its selected candidate pair. This updates
      the line when the answer comes back. */
@@ -6695,18 +6695,19 @@ function vcRetryPlay(){
   });
   vcSyncUI();
 }
-var VC_BASE_ICE=[{ urls:'stun:stun.l.google.com:19302' },{ urls:'stun:stun.expressturn.com:3478' },{ urls:'turn:free.expressturn.com:3478?transport=udp', username:'000000002112086430', credential:'ezQyenQh5LRfM9I3iQOLfhO4xRE=' },{ urls:'turn:free.expressturn.com:3478?transport=tcp', username:'000000002112086430', credential:'ezQyenQh5LRfM9I3iQOLfhO4xRE=' }];
+var VC_BASE_ICE=[{ urls:'stun:stun.l.google.com:19302' },{ urls:'stun:stun.cloudflare.com:3478' }]; /* STUN only: no static TURN credential ships in the client. Short-lived Cloudflare TURN credentials are fetched from /api/turn-credentials (see vcFetchIce); if that fails, voice falls back to these STUN servers (direct connections only). */
 
-/* Backup relay: short-lived Cloudflare TURN credentials from our own
-   api/turn-credentials endpoint (the long-term key stays server-side).
-   Fetched before the first peer connection is created and merged with
-   ExpressTURN + STUN, so if either relay dies the other still carries
-   the call. Any failure — endpoint not configured yet, timeout, bad
-   shape — resolves to null and voice uses ExpressTURN alone, exactly
-   as before. Cached 12h; credentials themselves live 24h. */
-var VC_ICE={ servers:null, cfUrls:0, fetchedAt:0, promise:null, err:'' };
+/* Relay: short-lived Cloudflare TURN credentials from our own
+   api/turn-credentials endpoint (the long-term key stays server-side;
+   no static TURN credential ships in the client). Fetched before the
+   first peer connection is created and merged with the STUN base.
+   Any failure — endpoint not configured, timeout, bad shape —
+   resolves to null and voice falls back to STUN only (direct
+   connections; symmetric-NAT pairs may get no audio). Credentials
+   live 1h; reuse stops 10 minutes before the server-stated expiry. */
+var VC_ICE={ servers:null, cfUrls:0, fetchedAt:0, expiresAt:0, promise:null, err:'' };
 function vcFetchIce(){
-  if(VC_ICE.servers && Date.now()-VC_ICE.fetchedAt<12*3600*1000) return Promise.resolve(VC_ICE.servers);
+  if(VC_ICE.servers && Date.now()<(VC_ICE.expiresAt||0)-10*60*1000) return Promise.resolve(VC_ICE.servers);
   if(VC_ICE.promise) return VC_ICE.promise;
   VC_ICE.err='fetching';
   function attempt(n){
@@ -6726,7 +6727,7 @@ function vcFetchIce(){
               return x && (typeof x.urls==='string' || Array.isArray(x.urls));
             }) : [];
             if(!list.length){ finish(null,'bad-shape'); return; }
-            VC_ICE.servers=list; VC_ICE.fetchedAt=Date.now(); VC_ICE.err='';
+            VC_ICE.servers=list; VC_ICE.fetchedAt=Date.now(); VC_ICE.expiresAt=(data && data.expiresAt) ? data.expiresAt : (Date.now()+30*60*1000); VC_ICE.err='';
             VC_ICE.cfUrls=list.reduce(function(m,x){
               var u=Array.isArray(x.urls)?x.urls:[x.urls];
               return m+u.filter(function(y){ return /^turns?:/.test(y); }).length;
@@ -6771,8 +6772,9 @@ function vcPeer(uid){
      TURN relay is what carries the media then. The browser gathers
      candidates from every TURN server listed here in parallel, so
      if one relay fails to allocate, the others still carry the
-     call — that is the fallback. ExpressTURN is the relay (UDP first, TCP for networks
-     that block UDP). If no relay candidate gathers, the
+      call. The relay is Cloudflare TURN with short-lived credentials
+      fetched from /api/turn-credentials; without them only the STUN
+      base remains. If no relay candidate gathers, the
      diagnostics line names the ICE error instead of guessing. */
   try{ pc=new RTCPeerConnection({ iceServers:vcIceServers(), iceCandidatePoolSize:4, bundlePolicy:'max-bundle', rtcpMuxPolicy:'require' }); }catch(e){ return null; }
   var rec={ pc:pc, iceQ:[], remoteSet:false, audio:null, lostAt:0, sid:((VC.people||{})[uid]||{}).sid||null, checkSince:Date.now(), _sig:{sent:0,recv:0,applied:0,last:'',err:''} };
@@ -8208,6 +8210,65 @@ $('frSearchInput').addEventListener('input', function(){
   if(FR._searchTimer) clearTimeout(FR._searchTimer);
   FR._searchTimer=setTimeout(frDoSearch, 300);
 });
+</script>
+
+<script>
+/* push-open-app-2026-12-21: report standalone-vs-tab to the service
+   worker so a push tap opens the installed app, not a browser tab
+   (browser stays the fallback when no app is installed). Also hands
+   Firebase the app service-worker registration (sw.js, scope /) for
+   getToken instead of its separate push-scope worker, and unsubscribes
+   the old push-scope subscription so a phone never buzzes twice. */
+(function(){
+  window.PUSH_BUILD='2026-12-21-push-app';
+  function standalone(){try{return window.matchMedia('(display-mode: standalone)').matches||
+    window.matchMedia('(display-mode: fullscreen)').matches||navigator.standalone===true;}
+    catch(e){return false;}}
+  function report(){
+    if(!('serviceWorker' in navigator)||location.protocol!=='https:')return;
+    navigator.serviceWorker.ready.then(function(reg){
+      var w=reg.active||navigator.serviceWorker.controller;
+      if(w)w.postMessage({type:'push-routing-client',standalone:standalone()});
+    }).catch(function(){});
+  }
+  function appReg(){
+    if(!('serviceWorker' in navigator)||location.protocol!=='https:')
+      return Promise.reject(new Error('no sw'));
+    return Promise.race([navigator.serviceWorker.ready,
+      new Promise(function(_,rej){setTimeout(function(){rej(new Error('sw timeout'));},3000);})]);
+  }
+  function dropOldPushScope(){
+    if(!('serviceWorker' in navigator))return Promise.resolve();
+    return navigator.serviceWorker.getRegistration('/firebase-cloud-messaging-push-scope')
+      .then(function(r){return r?r.pushManager.getSubscription():null;})
+      .then(function(s){return s?s.unsubscribe():null;}).catch(function(){});
+  }
+  window.pushAppGetToken=function(msg){
+    var opts={};
+    if(typeof PUSH_VAPID_KEY!=='undefined'&&PUSH_VAPID_KEY)opts.vapidKey=PUSH_VAPID_KEY;
+    return appReg().then(function(reg){
+      var o={serviceWorkerRegistration:reg};
+      if(opts.vapidKey)o.vapidKey=opts.vapidKey;
+      return msg.getToken(o);
+    }).then(function(tok){
+      return dropOldPushScope().then(function(){return tok;});
+    }).catch(function(){return msg.getToken(opts);});
+  };
+  window.pushAppDeleteToken=function(msg){
+    var jobs=[];
+    try{if(msg&&typeof msg.deleteToken==='function')
+      jobs.push(Promise.resolve(msg.deleteToken()).catch(function(){}));}catch(e){}
+    jobs.push(appReg().then(function(reg){return reg.pushManager.getSubscription();})
+      .then(function(s){return s?s.unsubscribe():null;}).catch(function(){}));
+    jobs.push(dropOldPushScope());
+    return Promise.all(jobs);
+  };
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',report);
+  else report();
+  document.addEventListener('visibilitychange',function(){if(!document.hidden)report();});
+  if('serviceWorker' in navigator&&navigator.serviceWorker.addEventListener)
+    navigator.serviceWorker.addEventListener('controllerchange',report);
+})();
 </script>
 </body>
 </html>

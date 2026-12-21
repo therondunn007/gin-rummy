@@ -28,5 +28,12 @@
   "scope": "./",
   "short_name": "Gin Rummy",
   "start_url": "https://gin-rummy-nu.vercel.app",
-  "theme_color": "#0d3833"
+  "theme_color": "#0d3833",
+  "launch_handler": {
+    "client_mode": [
+      "navigate-existing",
+      "auto"
+    ]
+  },
+  "handle_links": "preferred"
 }
